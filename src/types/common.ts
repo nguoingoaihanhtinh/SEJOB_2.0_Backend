@@ -249,6 +249,28 @@ export enum NotificationType {
   NewApplication = "new_application",
   ApplicationStatusUpdated = "application_status_updated",
   NewChatMessage = "new_chat_message",
+  JobInvitationReceived = "job_invitation_received",
+  JobInvitationResponded = "job_invitation_responded",
+}
+
+// JOB INVITATIONS
+export enum InvitationStatus {
+  Pending = "pending",
+  Accepted = "accepted",
+  Declined = "declined",
+  Cancelled = "cancelled",
+}
+
+export type JobInvitation = Database["public"]["Tables"]["job_invitations"]["Row"];
+export type JobInvitationInsert = Database["public"]["Tables"]["job_invitations"]["Insert"];
+export type JobInvitationUpdate = Database["public"]["Tables"]["job_invitations"]["Update"];
+
+export interface JobInvitationQueryParams extends QueryParams {
+  job_id?: number | undefined;
+  company_id?: number | undefined;
+  student_user_id?: number | undefined;
+  status?: InvitationStatus | undefined;
+  order?: "asc" | "desc" | undefined;
 }
 
 export type Notification = Database["public"]["Tables"]["notifications"]["Row"];

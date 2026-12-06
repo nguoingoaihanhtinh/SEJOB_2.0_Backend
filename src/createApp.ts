@@ -38,6 +38,7 @@ import skillMappingRoutes from "./routes/skill_mapping.route";
 import chatRoutes from "./routes/chat.route";
 import reviewRoutes from "./routes/reviews.route";
 import recommendationRoutes from "./routes/recommendations.route";
+import jobInvitationsRoutes from "./routes/job_invitations.route";
 import { requestLogger, errorHandler } from "@/middlewares";
 import { specs, swaggerUi } from "./config/swagger";
 import logger from "./utils/logger";
@@ -107,6 +108,7 @@ export const createApp = () => {
   app.use("/api/skill-mappings", skillMappingRoutes);
   app.use("/api/chat", chatRoutes);
   app.use("/api/reviews", reviewRoutes);
+  app.use("/api/invitations", jobInvitationsRoutes);
 
   // app.use("/api/experiences", experiencesRoutes);
   // Error handler

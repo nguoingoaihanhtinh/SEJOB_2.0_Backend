@@ -99,5 +99,12 @@
   "JWT_SECRET_IS_NOT_DEFINED": "JWT_SECRET is not defined",
   "INVALID_TOKEN": "Invalid token",
   "TOKEN_HAS_EXPIRED": "Token has expired",
-  "TOKEN_VERIFICATION_FAILED": "Token verification failed"
+  "TOKEN_VERIFICATION_FAILED": "Token verification failed",
+  "INVITATION_NOT_FOUND": "Job invitation not found",
+  "INVITATION_ALREADY_EXISTS": "An active invitation already exists for this candidate and job",
+  "INVITATION_ALREADY_RESPONDED": "This invitation has already been responded to or cancelled",
+  "STUDENT_ALREADY_APPLIED": "This candidate has already applied to this job",
+  "FORBIDDEN_JOB_ACCESS": "You do not have permission to access this job",
+  "FORBIDDEN_INVITATION_ACCESS": "You do not have permission to access this invitation",
+  "INVALID_INVITATION_ID": "Invalid invitation ID"
 }

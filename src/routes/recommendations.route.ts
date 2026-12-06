@@ -1,6 +1,7 @@
 import { Router } from "express";
 import RecommendationHandler from "@/handlers/recommendation.handler";
 import { authenticate } from "@/middlewares/auth.middleware";
+import { authorizeRoles } from "@/middlewares/authorizeRoles";
 
 const router = Router();
 const handler = new RecommendationHandler();
@@ -14,7 +15,7 @@ router.post("/jobs/custom", authenticate, handler.getRecommendedJobsWithCustomWe
 
 router.get("/jobs/:jobId/similar", handler.getSimilarJobs);
 
-router.get("/students/:jobId", authenticate, handler.getMatchingStudents);
+router.get("/students/:jobId", authenticate, authorizeRoles("Employer", "Admin"), handler.getMatchingStudents);
 
 router.get("/jobs/with-topcv", authenticate, handler.getRecommendedJobsWithTopCV);
 

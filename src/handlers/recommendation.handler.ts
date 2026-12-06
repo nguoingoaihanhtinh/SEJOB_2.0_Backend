@@ -75,6 +75,7 @@ export class RecommendationHandler {
         try {
             const jobId = parseInt((req.params.jobId as string) || "0");
             const limit = parseInt(req.query.limit as string) || 20;
+            const excludeApplied = req.query.excludeApplied !== "false";
 
             if (!jobId || isNaN(jobId)) {
                 return res.status(400).json({
@@ -83,7 +84,11 @@ export class RecommendationHandler {
                 });
             }
 
-            const matchingStudents = await this.service.findMatchingStudentsForJob(jobId, limit);
+            const matchingStudents = await this.service.findMatchingStudentsForJob(jobId, limit, {
+                excludeApplied,
+                requesterUserId: req.user?.userId,
+                requesterRole: req.user?.role,
+            });
 
             res.json({
                 success: true,

@@ -1314,6 +1314,74 @@ export type Database = {
           },
         ];
       };
+      job_invitations: {
+        Row: {
+          id: number;
+          job_id: number;
+          company_id: number;
+          employer_id: number;
+          student_user_id: number;
+          message: string | null;
+          status: string;
+          responded_at: string | null;
+          created_at: string | null;
+          updated_at: string | null;
+        };
+        Insert: {
+          id?: number;
+          job_id: number;
+          company_id: number;
+          employer_id: number;
+          student_user_id: number;
+          message?: string | null;
+          status?: string;
+          responded_at?: string | null;
+          created_at?: string | null;
+          updated_at?: string | null;
+        };
+        Update: {
+          id?: number;
+          job_id?: number;
+          company_id?: number;
+          employer_id?: number;
+          student_user_id?: number;
+          message?: string | null;
+          status?: string;
+          responded_at?: string | null;
+          created_at?: string | null;
+          updated_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "job_invitations_job_id_fkey";
+            columns: ["job_id"];
+            isOneToOne: false;
+            referencedRelation: "jobs";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "job_invitations_company_id_fkey";
+            columns: ["company_id"];
+            isOneToOne: false;
+            referencedRelation: "companies";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "job_invitations_employer_id_fkey";
+            columns: ["employer_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["user_id"];
+          },
+          {
+            foreignKeyName: "job_invitations_student_user_id_fkey";
+            columns: ["student_user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["user_id"];
+          },
+        ];
+      };
       reviews: {
         Row: {
           application_id: number | null;

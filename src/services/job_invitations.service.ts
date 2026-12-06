@@ -1,0 +1,213 @@
+import { supabase } from "@/config/supabase";
+import { CreateInvitationDTO, QueryInvitationDTO } from "@/dtos/invitation/Invitation.dto";
+import ApplicationRepository from "@/repositories/application.repository";
+import { JobRepository } from "@/repositories/job.repository";
+import jobInvitationsRepository from "@/repositories/job_invitations.repository";
+import { StudentRepository } from "@/repositories/student.repository";
+import { NotificationService } from "@/services/notifications.service";
+import { InvitationStatus, JobInvitation, NotificationType } from "@/types/common";
+import { BadRequestError, ForbiddenError, NotFoundError } from "@/utils/errors";
+import { MessageUtil } from "@/utils/MessageUtil";
+
+interface CompanySummary {
+  id: number;
+  name: string | null;
+  user_id: number | null;
+}
+
+class JobInvitationsService {
+  private readonly jobRepo = new JobRepository();
+  private readonly studentRepo = new StudentRepository();
+  private readonly notificationService = new NotificationService();
+
+  /**
+   * Resolve the company owned by the authenticated employer user.
+   */
+  async getCompanyByEmployerUserId(employerUserId: number): Promise<CompanySummary> {
+    const { data, error } = await supabase
+      .from("companies")
+      .select("id, name, user_id")
+      .eq("user_id", employerUserId)
+      .maybeSingle();
+
+    if (error) throw error;
+    if (!data) {
+      throw new BadRequestError({
+        message: MessageUtil.get("COMPANY_PROFILE_IS_REQUIRED_FOR_EMPLOYER_ACCOUNTS"),
+      });
+    }
+
+    return data as CompanySummary;
+  }
+
+  /**
+   * Send a job application invitation from an employer to a student candidate.
+   */
+  async inviteCandidate(employerUserId: number, dto: CreateInvitationDTO): Promise<JobInvitation> {
+    const company = await this.getCompanyByEmployerUserId(employerUserId);
+
+    const { job } = await this.jobRepo.findOne(dto.job_id);
+    if (!job) {
+      throw new NotFoundError({ message: MessageUtil.get("JOB_NOT_FOUND") });
+    }
+
+    if (job.company_id !== company.id) {
+      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_JOB_ACCESS") });
+    }
+
+    const student = await this.studentRepo.findOne({ user_id: dto.student_user_id });
+    if (!student) {
+      throw new NotFoundError({ message: MessageUtil.get("STUDENT_PROFILE_NOT_FOUND") });
+    }
+
+    const existingApplication = await ApplicationRepository.findOne({
+      user_id: dto.student_user_id,
+      job_id: dto.job_id,
+    });
+    if (existingApplication) {
+      throw new BadRequestError({ message: MessageUtil.get("STUDENT_ALREADY_APPLIED") });
+    }
+
+    const existingInvitation = await jobInvitationsRepository.findActiveByJobAndStudent(
+      dto.job_id,
+      dto.student_user_id,
+    );
+    if (existingInvitation) {
+      throw new BadRequestError({ message: MessageUtil.get("INVITATION_ALREADY_EXISTS") });
+    }
+
+    const invitation = await jobInvitationsRepository.create({
+      job_id: dto.job_id,
+      company_id: company.id,
+      employer_id: employerUserId,
+      student_user_id: dto.student_user_id,
+      message: dto.message ?? null,
+      status: InvitationStatus.Pending,
+    });
+
+    const companyName = company.name || "An employer";
+    const jobTitle = job.title || "an open position";
+    const baseContent = `${companyName} invited you to apply for "${jobTitle}".`;
+    const fullContent = dto.message ? `${baseContent} Message: "${dto.message}"` : baseContent;
+
+    await this.notificationService.create({
+      data: {
+        title: "New Job Invitation",
+        content: fullContent,
+        type: NotificationType.JobInvitationReceived,
+        status: "sent",
+        sender_id: employerUserId,
+        receiver_id: dto.student_user_id,
+        data: {
+          invitation_id: invitation.id,
+          job_id: dto.job_id,
+          company_id: company.id,
+        },
+      },
+    });
+
+    return invitation;
+  }
+
+  /**
+   * List invitations sent by the authenticated employer's company.
+   */
+  async getCompanyInvitations(employerUserId: number, query: QueryInvitationDTO) {
+    const company = await this.getCompanyByEmployerUserId(employerUserId);
+    return await jobInvitationsRepository.findAll({
+      ...query,
+      company_id: company.id,
+    });
+  }
+
+  /**
+   * List invitations received by the authenticated student.
+   */
+  async getStudentInvitations(studentUserId: number, query: QueryInvitationDTO) {
+    return await jobInvitationsRepository.findAll({
+      ...query,
+      student_user_id: studentUserId,
+    });
+  }
+
+  /**
+   * Allow a student to accept or decline a pending invitation.
+   */
+  async respondToInvitation(
+    studentUserId: number,
+    invitationId: number,
+    status: InvitationStatus.Accepted | InvitationStatus.Declined,
+  ): Promise<JobInvitation> {
+    const invitation = await jobInvitationsRepository.findOne(invitationId);
+    if (!invitation) {
+      throw new NotFoundError({ message: MessageUtil.get("INVITATION_NOT_FOUND") });
+    }
+
+    if (invitation.student_user_id !== studentUserId) {
+      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_INVITATION_ACCESS") });
+    }
+
+    if (invitation.status !== InvitationStatus.Pending) {
+      throw new BadRequestError({ message: MessageUtil.get("INVITATION_ALREADY_RESPONDED") });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated = await jobInvitationsRepository.update(invitationId, {
+      status,
+      responded_at: nowIso,
+      updated_at: nowIso,
+    });
+
+    const studentName = [invitation.student?.first_name, invitation.student?.last_name]
+      .filter(Boolean)
+      .join(" ")
+      .trim() || "Candidate";
+    const jobTitle = invitation.jobs?.title || `Job #${invitation.job_id}`;
+    const actionLabel = status === InvitationStatus.Accepted ? "accepted" : "declined";
+
+    await this.notificationService.create({
+      data: {
+        title: "Job Invitation Response",
+        content: `${studentName} ${actionLabel} your invitation for "${jobTitle}".`,
+        type: NotificationType.JobInvitationResponded,
+        status: "sent",
+        sender_id: studentUserId,
+        receiver_id: invitation.employer_id,
+        data: {
+          invitation_id: invitation.id,
+          job_id: invitation.job_id,
+          status,
+        },
+      },
+    });
+
+    return updated;
+  }
+
+  /**
+   * Allow an employer to cancel a pending invitation.
+   */
+  async cancelInvitation(employerUserId: number, invitationId: number): Promise<JobInvitation> {
+    const company = await this.getCompanyByEmployerUserId(employerUserId);
+    const invitation = await jobInvitationsRepository.findOne(invitationId);
+
+    if (!invitation) {
+      throw new NotFoundError({ message: MessageUtil.get("INVITATION_NOT_FOUND") });
+    }
+
+    if (invitation.company_id !== company.id) {
+      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_INVITATION_ACCESS") });
+    }
+
+    if (invitation.status !== InvitationStatus.Pending) {
+      throw new BadRequestError({ message: MessageUtil.get("INVITATION_ALREADY_RESPONDED") });
+    }
+
+    return await jobInvitationsRepository.update(invitationId, {
+      status: InvitationStatus.Cancelled,
+      updated_at: new Date().toISOString(),
+    });
+  }
+}
+
+export default new JobInvitationsService();

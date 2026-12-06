@@ -56,6 +56,10 @@ export class NotificationService {
              actionUrl += "/chat";
           } else if (notification.type === NotificationType.NewApplication || notification.type === NotificationType.ApplicationStatusUpdated) {
              actionUrl += "/manage/applications";
+          } else if (notification.type === NotificationType.JobInvitationReceived) {
+             actionUrl += "/invitations";
+          } else if (notification.type === NotificationType.JobInvitationResponded) {
+             actionUrl += "/manage/invitations";
           }
 
           EmailService.sendNotificationEmail({

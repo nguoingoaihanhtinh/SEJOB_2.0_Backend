@@ -1,9 +1,11 @@
 import { JobRepository } from "@/repositories/job.repository";
 import { StudentRepository } from "@/repositories/student.repository";
 import ApplicationRepository from "@/repositories/application.repository";
+import jobInvitationsRepository from "@/repositories/job_invitations.repository";
+import jobInvitationsService from "@/services/job_invitations.service";
 import SimilarityService from "./similarity.service";
 import FeatureExtractionService from "./feature-extraction.service";
-import { NotFoundError } from "@/utils/errors";
+import { ForbiddenError, NotFoundError } from "@/utils/errors";
 import axios from "axios";
 import { getTopCVAccessToken } from "@/utils/topcv-auth";
 import { MY_PROVINCE_ID_TO_TOPCV_ID, mapMyProvinceToTopCV } from "@/utils/cityMapper";
@@ -261,21 +263,40 @@ export class RecommendationService {
    * Tìm students phù hợp với một job cụ thể
    * Reverse recommendation - cho company
    */
-  async findMatchingStudentsForJob(jobId: number, limit: number = 20) {
-    // 1. Lấy job
+  async findMatchingStudentsForJob(
+    jobId: number,
+    limit: number = 20,
+    options?: {
+      excludeApplied?: boolean | undefined;
+      requesterUserId?: number | undefined;
+      requesterRole?: string | undefined;
+    },
+  ) {
+    // 1. Fetch job details
     const job = await this.getJobDetailWithCache(jobId);
     if (!job) {
       throw new NotFoundError({ message: MessageUtil.get("JOB_NOT_FOUND") });
     }
 
-    // 2. Extract features từ job
+    // 1b. Verify job ownership when requester is an Employer
+    if (options?.requesterRole === "Employer" && options.requesterUserId) {
+      const company = await jobInvitationsService.getCompanyByEmployerUserId(options.requesterUserId);
+      if (job.company_id !== company.id) {
+        throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_JOB_ACCESS") });
+      }
+    }
+
+    // 2. Extract features from job
     const jobVector = await this.featureService.extractJobFeatures(job);
 
-    // 3. Lấy tất cả students
-    const students = await this.getStudentsWithCache({
-      limit: 500,
-      page: 1,
-    });
+    // 3. Load all students and current invitation status map for this job
+    const [students, invitedMap] = await Promise.all([
+      this.getStudentsWithCache({
+        limit: 500,
+        page: 1,
+      }),
+      jobInvitationsRepository.findInvitedMapByJob(jobId),
+    ]);
 
     if (students.length === 0) {
       return [];
@@ -292,16 +313,18 @@ export class RecommendationService {
     const applicationResults = await Promise.all(applicationPromises);
 
     // Group applications by user_id
-    const applicationsByUser = new Map<number, any[]>();
+    const applicationsByUser = new Map<number, Record<string, unknown>[]>();
     students.forEach((student, index) => {
       const result = applicationResults[index];
-      applicationsByUser.set(student.user_id, result?.data || []);
+      applicationsByUser.set(student.user_id, (result?.data as Record<string, unknown>[]) || []);
     });
 
-    // 5. Tính similarity cho từng student
+    // 5. Calculate similarity for each student
+    const excludeApplied = options?.excludeApplied ?? true;
     const scoredStudents = await Promise.all(
       students.map(async (student) => {
         const applications = applicationsByUser.get(student.user_id) || [];
+        const isApplied = applications.some((app) => this.getJobIdFromApplication(app) === jobId);
 
         const studentVector = await this.featureService.extractStudentFeatures({
           student,
@@ -309,19 +332,26 @@ export class RecommendationService {
         });
 
         const score = this.similarityService.calculateSimilarity(jobVector, studentVector);
-        return { student, score };
+        return { student, score, isApplied };
       }),
     );
 
     // 6. Return top matching students
     return scoredStudents
+      .filter((item) => (excludeApplied ? !item.isApplied : true))
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
-      .map((item) => ({
-        ...item.student,
-        match_score: Number(item.score.toFixed(4)),
-        match_percentage: Number((item.score * 100).toFixed(2)),
-      }));
+      .map((item) => {
+        const invitationStatus = invitedMap.get(item.student.user_id) ?? null;
+        return {
+          ...item.student,
+          match_score: Number(item.score.toFixed(4)),
+          match_percentage: Number((item.score * 100).toFixed(2)),
+          is_applied: item.isApplied,
+          is_invited: invitationStatus !== null,
+          invitation_status: invitationStatus,
+        };
+      });
   }
 
   /**

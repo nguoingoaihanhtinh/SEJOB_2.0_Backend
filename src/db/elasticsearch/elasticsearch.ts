@@ -9,20 +9,20 @@ export const es = new Client({
 export const JOBS_INDEX = "jobs";
 
 export async function ensureJobsIndex() {
-  // const exists = await es.indices.exists({ index: JOBS_INDEX });
-  // if (exists) {
-  //   // Index already exists — do NOT delete, data is preserved
-  //   console.log(`[ES] Index "${JOBS_INDEX}" already exists, skipping creation.`);
-  //   return;
-  // }
+  const exists = await es.indices.exists({ index: JOBS_INDEX });
+  if (exists) {
+    // Index already exists — do NOT delete, data is preserved
+    console.log(`[ES] Index "${JOBS_INDEX}" already exists, skipping creation.`);
+    return;
+  }
 
-  // await es.indices.create({
-  //   index: JOBS_INDEX,
-  //   settings: jobMapping.settings as any,
-  //   mappings: jobMapping.mappings as any,
-  // });
+  await es.indices.create({
+    index: JOBS_INDEX,
+    settings: jobMapping.settings as any,
+    mappings: jobMapping.mappings as any,
+  });
 
-  // console.log(`[ES] Index "${JOBS_INDEX}" created.`);
+  console.log(`[ES] Index "${JOBS_INDEX}" created.`);
 }
 
 /** Xóa và tạo lại index từ đầu — CHỈ dùng khi cần reset hoàn toàn */
