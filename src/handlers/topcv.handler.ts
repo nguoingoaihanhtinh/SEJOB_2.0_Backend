@@ -202,9 +202,11 @@ export async function listTopCVJobs(req: Request, res: Response) {
 
     const { data } = response;
     if (!data.success) {
-      return res.status(502).json({
-        success: false,
-        message: data.message || "TopCV API error",
+      return res.status(200).json({
+        success: true,
+        data: [],
+        warning: data.message || "TopCV API error",
+        pagination: { total: 0, perPage: per_page, currentPage: page },
       });
     }
 
@@ -218,21 +220,17 @@ export async function listTopCVJobs(req: Request, res: Response) {
       },
     });
   } catch (error: any) {
-    if (error.code === "ECONNABORTED") {
-      return res.status(504).json({
-        success: false,
-        message: MessageUtil.get("TOPCV_API_TIMEOUT"),
-      });
-    }
-    console.error("TopCV API error in listTopCVJobs:", {
-      message: error.message,
-      status: error.response?.status,
-      data: error.response?.data,
-      url: error.config?.url,
-    });
-    res.status(502).json({
-      success: false,
-      message: MessageUtil.get("NETWORK_ERROR_OR_TOPCV_UNAVAILABLE"),
+    console.warn("TopCV API temporarily unavailable (Cloudflare/Network):", error.message);
+    // Graceful fallback: return an empty array to avoid crashing the frontend
+    res.status(200).json({
+      success: true,
+      data: [],
+      warning: "TopCV service is temporarily unavailable (Cloudflare WAF).",
+      pagination: {
+        total: 0,
+        perPage: per_page,
+        currentPage: page,
+      },
     });
   }
 }
@@ -242,9 +240,9 @@ export async function getTopCVJobDetail(req: Request, res: Response) {
   try {
     const token = await getTopCVAccessToken();
     if (!token) {
-      return res.status(502).json({
+      return res.status(404).json({
         success: false,
-        message: MessageUtil.get("TOPCV_AUTHENTICATION_UNAVAILABLE"),
+        message: "Unable to connect to TopCV at this time (external service unavailable).",
       });
     }
     const response = await axios.get(`${process.env.TOPCV_JOBS_URL}/${id}`, {
@@ -310,9 +308,11 @@ export async function getTopCVJobRecommend(req: Request, res: Response) {
   try {
     const token = await getTopCVAccessToken();
     if (!token) {
-      return res.status(502).json({
-        success: false,
-        message: MessageUtil.get("TOPCV_AUTHENTICATION_UNAVAILABLE"),
+      return res.status(200).json({
+        success: true,
+        data: [],
+        warning: MessageUtil.get("TOPCV_AUTHENTICATION_UNAVAILABLE"),
+        pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
       });
     }
     const response = await axios.get(`${process.env.TOPCV_JOBS_URL}/recommend`, {
@@ -324,9 +324,11 @@ export async function getTopCVJobRecommend(req: Request, res: Response) {
     });
     const { data } = response;
     if (!data.success) {
-      return res.status(502).json({
-        success: false,
-        message: data.message || "TopCV API error",
+      return res.status(200).json({
+        success: true,
+        data: [],
+        warning: data.message || "TopCV API error",
+        pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
       });
     }
     res.status(200).json({
@@ -339,21 +341,12 @@ export async function getTopCVJobRecommend(req: Request, res: Response) {
       },
     });
   } catch (error: any) {
-    if (error.code === "ECONNABORTED") {
-      return res.status(504).json({
-        success: false,
-        message: MessageUtil.get("TOPCV_API_TIMEOUT"),
-      });
-    }
-    console.error("TopCV API error in getTopCVJobRecommend:", {
-      message: error.message,
-      status: error.response?.status,
-      data: error.response?.data,
-      url: error.config?.url,
-    });
-    res.status(502).json({
-      success: false,
-      message: MessageUtil.get("NETWORK_ERROR_OR_TOPCV_UNAVAILABLE"),
+    console.warn("TopCV Recommend API unavailable:", error.message);
+    res.status(200).json({
+      success: true,
+      data: [],
+      warning: "TopCV API is temporarily unresponsive.",
+      pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
     });
   }
 }
