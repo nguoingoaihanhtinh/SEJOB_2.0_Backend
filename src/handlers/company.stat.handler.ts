@@ -1,8 +1,19 @@
 // src/handlers/company.stats.handler.ts
 import { Request, Response } from "express";
-import { NotFoundError } from "@/utils/errors";
+import { BadRequestError, NotFoundError } from "@/utils/errors";
 import { supabase } from "@/config/supabase";
 import { MessageUtil } from "@/utils/MessageUtil";
+import { advancedStatsQuerySchema } from "@/dtos/company/AdvancedStats.dto";
+import companyStatsService from "@/services/company_stats.service";
+
+function parseCompanyIdParam(rawId: string | string[] | undefined): number {
+  const idValue = Array.isArray(rawId) ? rawId[0] : rawId;
+  const companyId = Number(idValue);
+  if (!idValue || !Number.isInteger(companyId) || companyId <= 0) {
+    throw new BadRequestError({ message: MessageUtil.get("INVALID_COMPANY_ID") });
+  }
+  return companyId;
+}
 
 export async function getCompanyStats(req: Request, res: Response) {
   const companyIdStr = req.params.id;
@@ -67,4 +78,33 @@ export async function getCompanyStats(req: Request, res: Response) {
       error: error.message,
     });
   }
+}
+
+export async function getCompanyAdvancedStats(req: Request, res: Response) {
+  const companyId = parseCompanyIdParam(req.params.id);
+  const query = advancedStatsQuerySchema.parse(req.query);
+
+  const data = await companyStatsService.getAdvancedStats(companyId, query, {
+    userId: req.user?.userId,
+    role: req.user?.role,
+  });
+
+  res.status(200).json({
+    success: true,
+    data,
+  });
+}
+
+export async function exportCompanyAdvancedStats(req: Request, res: Response) {
+  const companyId = parseCompanyIdParam(req.params.id);
+  const query = advancedStatsQuerySchema.parse(req.query);
+
+  const csv = await companyStatsService.exportJobPerformanceCsv(companyId, query, {
+    userId: req.user?.userId,
+    role: req.user?.role,
+  });
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="company-${companyId}-recruitment-stats.csv"`);
+  res.status(200).send(csv);
 }

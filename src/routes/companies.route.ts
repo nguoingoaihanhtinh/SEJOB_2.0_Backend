@@ -1,5 +1,5 @@
 import { createCompany, deleteCompany, getCompanies, getCompany, updateCompany, updateCompanyAdmin } from "@/handlers/company.handler";
-import { getCompanyStats } from "@/handlers/company.stat.handler";
+import { getCompanyAdvancedStats, exportCompanyAdvancedStats, getCompanyStats } from "@/handlers/company.stat.handler";
 import { listJobsByCompany } from "@/handlers/jobs.handler";
 import { authenticate } from "@/middlewares/auth.middleware";
 import { authorizeRoles } from "@/middlewares/authorizeRoles";
@@ -15,4 +15,6 @@ router.delete("/:id", deleteCompany);
 router.get("/:id/jobs", listJobsByCompany);
 
 router.get("/:id/stats", authenticate, authorizeRoles("Employer"), getCompanyStats);
+router.get("/:id/stats/advanced", authenticate, authorizeRoles("Employer", "Admin"), getCompanyAdvancedStats);
+router.get("/:id/stats/advanced/export", authenticate, authorizeRoles("Employer", "Admin"), exportCompanyAdvancedStats);
 export default router;
