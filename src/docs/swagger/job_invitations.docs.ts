@@ -94,13 +94,15 @@
  *                 data:
  *                   $ref: '#/components/schemas/JobInvitation'
  *       400:
- *         description: Candidate already applied or an active invitation already exists
+ *         description: Candidate already applied, job is not approved, or job has expired
  *       401:
  *         description: Unauthorized
  *       403:
  *         description: Forbidden - employer does not own this job
  *       404:
  *         description: Job or student profile not found
+ *       409:
+ *         description: Active invitation already exists for this candidate and job
  *
  * /api/invitations/company:
  *   get:
@@ -204,11 +206,13 @@
  *       200:
  *         description: Invitation response recorded successfully
  *       400:
- *         description: Invitation is no longer pending
+ *         description: Invitation is no longer pending or job is no longer open for acceptance
  *       403:
  *         description: Forbidden - invitation does not belong to the current student
  *       404:
  *         description: Invitation not found
+ *       409:
+ *         description: Concurrent state change — invitation is no longer pending
  *
  * /api/invitations/{id}:
  *   delete:
@@ -232,6 +236,8 @@
  *         description: Forbidden - invitation does not belong to the employer's company
  *       404:
  *         description: Invitation not found
+ *       409:
+ *         description: Concurrent state change — invitation is no longer pending
  *
  * /api/recommendations/students/{jobId}:
  *   get:
@@ -260,7 +266,7 @@
  *         description: Exclude students who have already applied to this job
  *     responses:
  *       200:
- *         description: List of recommended students with match_score, match_percentage, is_applied, is_invited, and invitation_status
+ *         description: List of recommended students with match_score, match_percentage, is_applied, is_invited (true only for pending or accepted invitations), and invitation_status (includes declined)
  *       401:
  *         description: Unauthorized
  *       403:

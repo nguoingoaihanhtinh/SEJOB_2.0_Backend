@@ -11,6 +11,7 @@ export interface JobStatsRow {
   title: string | null;
   status: string | null;
   quantity: number | null;
+  job_deadline: string | null;
   created_at: string | null;
 }
 
@@ -37,7 +38,27 @@ export interface StatsDateFilter {
   jobId?: number | undefined;
 }
 
+const PAGE_SIZE = 1000;
+const MAX_ROWS = 50_000;
+
 class CompanyStatsRepository {
+  private async fetchAllPages<T>(
+    buildQuery: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>,
+  ): Promise<T[]> {
+    const rows: T[] = [];
+    for (let offset = 0; offset < MAX_ROWS; offset += PAGE_SIZE) {
+      const { data, error } = await buildQuery(offset, offset + PAGE_SIZE - 1);
+      if (error) throw error;
+
+      const batch = (data ?? []) as T[];
+      rows.push(...batch);
+      if (batch.length < PAGE_SIZE) {
+        break;
+      }
+    }
+    return rows;
+  }
+
   async findCompanyById(companyId: number): Promise<CompanySummaryRow | null> {
     const { data, error } = await supabase
       .from("companies")
@@ -50,66 +71,69 @@ class CompanyStatsRepository {
   }
 
   async findJobsByCompany(companyId: number, jobId?: number): Promise<JobStatsRow[]> {
-    let query = supabase
-      .from("jobs")
-      .select("id, title, status, quantity, created_at")
-      .eq("company_id", companyId);
+    return this.fetchAllPages<JobStatsRow>((from, to) => {
+      let query = supabase
+        .from("jobs")
+        .select("id, title, status, quantity, job_deadline, created_at")
+        .eq("company_id", companyId)
+        .order("id", { ascending: true })
+        .range(from, to);
 
-    if (jobId !== undefined) {
-      query = query.eq("id", jobId);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-    return (data ?? []) as JobStatsRow[];
+      if (jobId !== undefined) {
+        query = query.eq("id", jobId);
+      }
+      return query;
+    });
   }
 
   async findApplicationsByCompany(
     companyId: number,
     filter: StatsDateFilter,
   ): Promise<ApplicationStatsRow[]> {
-    let query = supabase
-      .from("applications")
-      .select("id, job_id, status, created_at, reviewed_at, updated_at")
-      .eq("company_id", companyId);
+    return this.fetchAllPages<ApplicationStatsRow>((from, to) => {
+      let query = supabase
+        .from("applications")
+        .select("id, job_id, status, created_at, reviewed_at, updated_at")
+        .eq("company_id", companyId)
+        .order("id", { ascending: true })
+        .range(from, to);
 
-    if (filter.jobId !== undefined) {
-      query = query.eq("job_id", filter.jobId);
-    }
-    if (filter.fromIso) {
-      query = query.gte("created_at", filter.fromIso);
-    }
-    if (filter.toIso) {
-      query = query.lte("created_at", filter.toIso);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-    return (data ?? []) as ApplicationStatsRow[];
+      if (filter.jobId !== undefined) {
+        query = query.eq("job_id", filter.jobId);
+      }
+      if (filter.fromIso) {
+        query = query.gte("created_at", filter.fromIso);
+      }
+      if (filter.toIso) {
+        query = query.lte("created_at", filter.toIso);
+      }
+      return query;
+    });
   }
 
   async findInvitationsByCompany(
     companyId: number,
     filter: StatsDateFilter,
   ): Promise<InvitationStatsRow[]> {
-    let query = supabase
-      .from("job_invitations")
-      .select("id, job_id, status, created_at, responded_at")
-      .eq("company_id", companyId);
+    return this.fetchAllPages<InvitationStatsRow>((from, to) => {
+      let query = supabase
+        .from("job_invitations")
+        .select("id, job_id, status, created_at, responded_at")
+        .eq("company_id", companyId)
+        .order("id", { ascending: true })
+        .range(from, to);
 
-    if (filter.jobId !== undefined) {
-      query = query.eq("job_id", filter.jobId);
-    }
-    if (filter.fromIso) {
-      query = query.gte("created_at", filter.fromIso);
-    }
-    if (filter.toIso) {
-      query = query.lte("created_at", filter.toIso);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-    return (data ?? []) as InvitationStatsRow[];
+      if (filter.jobId !== undefined) {
+        query = query.eq("job_id", filter.jobId);
+      }
+      if (filter.fromIso) {
+        query = query.gte("created_at", filter.fromIso);
+      }
+      if (filter.toIso) {
+        query = query.lte("created_at", filter.toIso);
+      }
+      return query;
+    });
   }
 }
 

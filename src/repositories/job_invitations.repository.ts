@@ -6,6 +6,8 @@ import {
   JobInvitationQueryParams,
   JobInvitationUpdate,
 } from "@/types/common";
+import { ConflictError } from "@/utils/errors";
+import { MessageUtil } from "@/utils/MessageUtil";
 
 export interface JobInvitationWithRelations extends JobInvitation {
   jobs?: {
@@ -38,6 +40,12 @@ const INVITATION_SELECT = `
   companies(id, name, logo, website_url),
   student:users!student_user_id(user_id, first_name, last_name, email, avatar)
 `;
+
+const VALID_INVITATION_STATUSES = new Set<string>(Object.values(InvitationStatus));
+
+function isInvitationStatus(value: string): value is InvitationStatus {
+  return VALID_INVITATION_STATUSES.has(value);
+}
 
 class JobInvitationsRepository {
   async findAll(params: JobInvitationQueryParams) {
@@ -110,21 +118,30 @@ class JobInvitationsRepository {
   }
 
   async findInvitedMapByJob(jobId: number): Promise<Map<number, InvitationStatus>> {
-    const { data, error } = await supabase
-      .from("job_invitations")
-      .select("student_user_id, status")
-      .eq("job_id", jobId)
-      .neq("status", InvitationStatus.Cancelled)
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-
+    const PAGE_SIZE = 1000;
+    const MAX_ROWS = 50_000;
     const map = new Map<number, InvitationStatus>();
-    for (const row of data ?? []) {
-      if (!map.has(row.student_user_id)) {
-        map.set(row.student_user_id, row.status as InvitationStatus);
+
+    for (let offset = 0; offset < MAX_ROWS; offset += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("job_invitations")
+        .select("student_user_id, status")
+        .eq("job_id", jobId)
+        .neq("status", InvitationStatus.Cancelled)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(offset, offset + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      const batch = data ?? [];
+      for (const row of batch) {
+        if (!map.has(row.student_user_id) && isInvitationStatus(row.status)) {
+          map.set(row.student_user_id, row.status);
+        }
       }
+      if (batch.length < PAGE_SIZE) break;
     }
+
     return map;
   }
 
@@ -135,7 +152,12 @@ class JobInvitationsRepository {
       .select()
       .single();
 
-    if (error) throw error;
+    if (error) {
+      if (error.code === "23505") {
+        throw new ConflictError({ message: MessageUtil.get("INVITATION_ALREADY_EXISTS") });
+      }
+      throw error;
+    }
     return data as JobInvitation;
   }
 
@@ -149,6 +171,19 @@ class JobInvitationsRepository {
 
     if (error) throw error;
     return data as JobInvitation;
+  }
+
+  async updateIfPending(id: number, payload: JobInvitationUpdate): Promise<JobInvitation | null> {
+    const { data, error } = await supabase
+      .from("job_invitations")
+      .update(payload)
+      .eq("id", id)
+      .eq("status", InvitationStatus.Pending)
+      .select()
+      .maybeSingle();
+
+    if (error) throw error;
+    return (data as JobInvitation | null) ?? null;
   }
 }
 

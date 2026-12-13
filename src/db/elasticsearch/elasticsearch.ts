@@ -1,10 +1,11 @@
-import { Client } from "@elastic/elasticsearch"
-import { env } from "../../config/env"
-import jobMapping from "./job/job.mapping.json"
+import { Client, estypes } from "@elastic/elasticsearch";
+import { env } from "../../config/env";
+import logger from "../../utils/logger";
+import jobMapping from "./job/job.mapping.json";
 
 export const es = new Client({
   node: env.ES_HOST || "http://localhost:19200",
-})
+});
 
 export const JOBS_INDEX = "jobs";
 
@@ -12,34 +13,34 @@ export async function ensureJobsIndex() {
   const exists = await es.indices.exists({ index: JOBS_INDEX });
   if (exists) {
     // Index already exists — do NOT delete, data is preserved
-    console.log(`[ES] Index "${JOBS_INDEX}" already exists, skipping creation.`);
+    logger.info(`[ES] Index "${JOBS_INDEX}" already exists, skipping creation.`);
     return;
   }
 
   await es.indices.create({
     index: JOBS_INDEX,
-    settings: jobMapping.settings as any,
-    mappings: jobMapping.mappings as any,
+    settings: jobMapping.settings as estypes.IndicesIndexSettings,
+    mappings: jobMapping.mappings as estypes.MappingTypeMapping,
   });
 
-  console.log(`[ES] Index "${JOBS_INDEX}" created.`);
+  logger.info(`[ES] Index "${JOBS_INDEX}" created.`);
 }
 
-/** Xóa và tạo lại index từ đầu — CHỈ dùng khi cần reset hoàn toàn */
+/** Delete and recreate the index from scratch — ONLY use for a full reset */
 export async function forceRecreateJobsIndex() {
   const exists = await es.indices.exists({ index: JOBS_INDEX });
   if (exists) {
     await es.indices.delete({ index: JOBS_INDEX });
-    console.log(`[ES] Index "${JOBS_INDEX}" deleted.`);
+    logger.info(`[ES] Index "${JOBS_INDEX}" deleted.`);
   }
 
   await es.indices.create({
     index: JOBS_INDEX,
-    settings: jobMapping.settings as any,
-    mappings: jobMapping.mappings as any,
+    settings: jobMapping.settings as estypes.IndicesIndexSettings,
+    mappings: jobMapping.mappings as estypes.MappingTypeMapping,
   });
 
-  console.log(`[ES] Index "${JOBS_INDEX}" recreated.`);
+  logger.info(`[ES] Index "${JOBS_INDEX}" recreated.`);
 }
 
 export const ESJob = {

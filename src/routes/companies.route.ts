@@ -15,6 +15,6 @@ router.delete("/:id", deleteCompany);
 router.get("/:id/jobs", listJobsByCompany);
 
 router.get("/:id/stats", authenticate, authorizeRoles("Employer"), getCompanyStats);
-router.get("/:id/stats/advanced", authenticate, authorizeRoles("Employer", "Admin"), getCompanyAdvancedStats);
-router.get("/:id/stats/advanced/export", authenticate, authorizeRoles("Employer", "Admin"), exportCompanyAdvancedStats);
+router.get("/:id/stats/advanced", authenticate, authorizeRoles("Employer", "Admin", "Manager"), getCompanyAdvancedStats);
+router.get("/:id/stats/advanced/export", authenticate, authorizeRoles("Employer", "Admin", "Manager"), exportCompanyAdvancedStats);
 export default router;

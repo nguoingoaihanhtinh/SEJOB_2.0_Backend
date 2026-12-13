@@ -15,7 +15,7 @@ router.post("/jobs/custom", authenticate, handler.getRecommendedJobsWithCustomWe
 
 router.get("/jobs/:jobId/similar", handler.getSimilarJobs);
 
-router.get("/students/:jobId", authenticate, authorizeRoles("Employer", "Admin"), handler.getMatchingStudents);
+router.get("/students/:jobId", authenticate, authorizeRoles("Employer", "Admin", "Manager"), handler.getMatchingStudents);
 
 router.get("/jobs/with-topcv", authenticate, handler.getRecommendedJobsWithTopCV);
 

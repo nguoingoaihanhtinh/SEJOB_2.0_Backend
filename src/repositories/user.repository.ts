@@ -129,6 +129,40 @@ export class UserRepository {
 
     return data;
   }
+
+  async findExistingEmails(emails: string[]): Promise<Set<string>> {
+    const normalized = Array.from(
+      new Set(
+        emails
+          .map((email) => email.trim().toLowerCase())
+          .filter((email) => email.length > 0),
+      ),
+    );
+    const existing = new Set<string>();
+    const CHUNK_SIZE = 100;
+
+    for (let i = 0; i < normalized.length; i += CHUNK_SIZE) {
+      const chunk = normalized.slice(i, i + CHUNK_SIZE);
+      const { data, error } = await this.db
+        .from("users")
+        .select("email")
+        .in("email", chunk);
+
+      if (error) throw error;
+      for (const row of data ?? []) {
+        if (row.email) {
+          existing.add(row.email.toLowerCase());
+        }
+      }
+    }
+
+    return existing;
+  }
+
+  async hardDelete(userId: number): Promise<void> {
+    const { error } = await this.db.from("users").delete().eq("user_id", userId);
+    if (error) throw error;
+  }
 }
 
 export default new UserRepository();

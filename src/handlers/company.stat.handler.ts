@@ -5,6 +5,7 @@ import { supabase } from "@/config/supabase";
 import { MessageUtil } from "@/utils/MessageUtil";
 import { advancedStatsQuerySchema } from "@/dtos/company/AdvancedStats.dto";
 import companyStatsService from "@/services/company_stats.service";
+import validate from "@/utils/validate";
 
 function parseCompanyIdParam(rawId: string | string[] | undefined): number {
   const idValue = Array.isArray(rawId) ? rawId[0] : rawId;
@@ -70,19 +71,19 @@ export async function getCompanyStats(req: Request, res: Response) {
         },
       },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("🔥 getCompanyStats failed:", error);
     res.status(500).json({
       success: false,
       message: MessageUtil.get("FAILED_TO_FETCH_COMPANY_STATISTICS"),
-      error: error.message,
+      error: error instanceof Error ? error.message : "Unknown error",
     });
   }
 }
 
 export async function getCompanyAdvancedStats(req: Request, res: Response) {
   const companyId = parseCompanyIdParam(req.params.id);
-  const query = advancedStatsQuerySchema.parse(req.query);
+  const query = validate.schema_validate(advancedStatsQuerySchema, req.query);
 
   const data = await companyStatsService.getAdvancedStats(companyId, query, {
     userId: req.user?.userId,
@@ -97,7 +98,7 @@ export async function getCompanyAdvancedStats(req: Request, res: Response) {
 
 export async function exportCompanyAdvancedStats(req: Request, res: Response) {
   const companyId = parseCompanyIdParam(req.params.id);
-  const query = advancedStatsQuerySchema.parse(req.query);
+  const query = validate.schema_validate(advancedStatsQuerySchema, req.query);
 
   const csv = await companyStatsService.exportJobPerformanceCsv(companyId, query, {
     userId: req.user?.userId,

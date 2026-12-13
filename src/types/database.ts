@@ -1322,7 +1322,7 @@ export type Database = {
           employer_id: number;
           student_user_id: number;
           message: string | null;
-          status: string;
+          status: "pending" | "accepted" | "declined" | "cancelled";
           responded_at: string | null;
           created_at: string | null;
           updated_at: string | null;
@@ -1334,7 +1334,7 @@ export type Database = {
           employer_id: number;
           student_user_id: number;
           message?: string | null;
-          status?: string;
+          status?: "pending" | "accepted" | "declined" | "cancelled";
           responded_at?: string | null;
           created_at?: string | null;
           updated_at?: string | null;
@@ -1346,7 +1346,7 @@ export type Database = {
           employer_id?: number;
           student_user_id?: number;
           message?: string | null;
-          status?: string;
+          status?: "pending" | "accepted" | "declined" | "cancelled";
           responded_at?: string | null;
           created_at?: string | null;
           updated_at?: string | null;

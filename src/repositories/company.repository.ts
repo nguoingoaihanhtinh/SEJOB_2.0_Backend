@@ -15,6 +15,12 @@ import { NotFoundError } from "@/utils/errors";
 import { SupabaseClient } from "@supabase/supabase-js";
 import _ from "lodash";
 
+export interface CompanySummary {
+  id: number;
+  name: string | null;
+  user_id: number | null;
+}
+
 export class CompanyRepository {
   private readonly db: SupabaseClient;
   public readonly fields =
@@ -133,6 +139,17 @@ export class CompanyRepository {
 
     if (error) throw error;
 
+    return data;
+  }
+
+  async findSummaryByUserId(userId: number): Promise<CompanySummary | null> {
+    const { data, error } = await this.db
+      .from("companies")
+      .select("id, name, user_id")
+      .eq("user_id", userId)
+      .maybeSingle<CompanySummary>();
+
+    if (error) throw error;
     return data;
   }
 

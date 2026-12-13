@@ -79,6 +79,30 @@ const ApplicationRepository = {
     const { error } = await supabase.from("applications").delete().eq("id", id);
     if (error) throw error;
   },
+
+  async findApplicantUserIdsByJobId(jobId: number): Promise<Set<number>> {
+    const PAGE_SIZE = 1000;
+    const MAX_ROWS = 50_000;
+    const userIds = new Set<number>();
+
+    for (let offset = 0; offset < MAX_ROWS; offset += PAGE_SIZE) {
+      const { data, error } = await supabase
+        .from("applications")
+        .select("user_id")
+        .eq("job_id", jobId)
+        .order("id", { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      const batch = data ?? [];
+      for (const row of batch) {
+        userIds.add(row.user_id);
+      }
+      if (batch.length < PAGE_SIZE) break;
+    }
+
+    return userIds;
+  },
 };
 
 export default ApplicationRepository;

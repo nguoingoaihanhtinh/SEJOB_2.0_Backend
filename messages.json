@@ -106,5 +106,10 @@
   "STUDENT_ALREADY_APPLIED": "This candidate has already applied to this job",
   "FORBIDDEN_JOB_ACCESS": "You do not have permission to access this job",
   "FORBIDDEN_INVITATION_ACCESS": "You do not have permission to access this invitation",
-  "INVALID_INVITATION_ID": "Invalid invitation ID"
+  "INVALID_INVITATION_ID": "Invalid invitation ID",
+  "COMPANY_NOT_FOUND": "Company not found",
+  "JOB_NOT_OPEN_FOR_INVITATION": "Cannot invite candidates to a job that is not approved or has expired",
+  "INVALID_SPREADSHEET_FILE": "Unable to parse the uploaded file. Please upload a valid .xlsx or .csv file",
+  "IMPORT_ROW_LIMIT_EXCEEDED": "Uploaded file exceeds the maximum limit of 500 rows per import",
+  "TOPCV_SERVICE_UNAVAILABLE": "TopCV service is temporarily unavailable"
 }

@@ -1,9 +1,10 @@
 import { Request, Response } from "express";
 import AdminService from "@/services/admin.service";
-import studentImportService from "@/services/student_import.service";
+import studentImportService, { SupportedSpreadsheetExtension } from "@/services/student_import.service";
 import { importStudentsQuerySchema } from "@/dtos/admin/StudentImport.dto";
 import { BadRequestError, UnauthorizedError } from "@/utils/errors";
 import { MessageUtil } from "@/utils/MessageUtil";
+import validate from "@/utils/validate";
 
 export async function getAdminDashboard(req: Request, res: Response) {
   if (!req.user || req.user.role !== "Admin") {
@@ -26,14 +27,10 @@ export async function getAdminDashboard(req: Request, res: Response) {
   }
 }
 
-const ALLOWED_EXCEL_EXTENSIONS = [".xlsx", ".xls", ".csv"];
+const ALLOWED_SPREADSHEET_EXTENSIONS: readonly SupportedSpreadsheetExtension[] = [".xlsx", ".csv"];
 
-export async function downloadStudentImportTemplate(req: Request, res: Response) {
-  if (!req.user || req.user.role !== "Admin") {
-    throw new UnauthorizedError({ message: MessageUtil.get("ADMIN_ACCESS_REQUIRED") });
-  }
-
-  const buffer = studentImportService.generateTemplateBuffer();
+export async function downloadStudentImportTemplate(_req: Request, res: Response) {
+  const buffer = await studentImportService.generateTemplateBuffer();
 
   res.setHeader(
     "Content-Type",
@@ -47,25 +44,24 @@ export async function downloadStudentImportTemplate(req: Request, res: Response)
 }
 
 export async function importStudentsFromExcel(req: Request, res: Response) {
-  if (!req.user || req.user.role !== "Admin") {
-    throw new UnauthorizedError({ message: MessageUtil.get("ADMIN_ACCESS_REQUIRED") });
-  }
-
   const file = req.file;
   if (!file) {
     throw new BadRequestError({ message: MessageUtil.get("NO_FILE_UPLOADED") });
   }
 
   const lowerName = file.originalname.toLowerCase();
-  const hasValidExt = ALLOWED_EXCEL_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
-  if (!hasValidExt) {
+  const matchedExt = ALLOWED_SPREADSHEET_EXTENSIONS.find((ext) => lowerName.endsWith(ext));
+  if (!matchedExt) {
     throw new BadRequestError({
-      message: "Invalid file type. Only .xlsx, .xls, and .csv files are allowed.",
+      message: "Invalid file type. Only .xlsx and .csv files are allowed.",
     });
   }
 
-  const { format } = importStudentsQuerySchema.parse(req.query);
-  const importResult = await studentImportService.importFromBuffer(file.buffer);
+  const { format } = validate.schema_validate(importStudentsQuerySchema, req.query);
+  const importResult = await studentImportService.importFromBuffer(file.buffer, matchedExt);
+
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
 
   if (format === "xlsx") {
     res.setHeader(

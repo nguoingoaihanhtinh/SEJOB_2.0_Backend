@@ -1,24 +1,73 @@
 import { Request, Response } from "express";
-import axios from "axios";
-import { getTopCVAccessToken } from "@/utils/topcv-auth";
+import axios, { AxiosResponse } from "axios";
+import {
+  getTopCVAccessToken,
+  invalidateTopCVToken,
+  TOPCV_BROWSER_HEADERS,
+} from "@/utils/topcv-auth";
 import { MY_PROVINCE_ID_TO_TOPCV_ID } from "@/utils/cityMapper";
 import { getPrimaryTopCVCategory } from "@/utils/categoryMapper";
 import { getTopCVExpIds } from "@/utils/levelMapper";
 import { MessageUtil } from "@/utils/MessageUtil";
+import logger from "@/utils/logger";
+
+type TopCVJobRecord = Record<string, unknown>;
+
+interface TopCVPaginatedResponse {
+  success?: boolean;
+  message?: string;
+  data?: {
+    data?: TopCVJobRecord[];
+    total?: number;
+    perPage?: number;
+    currentPage?: number;
+  };
+}
+
+interface TopCVDetailResponse {
+  success?: boolean;
+  message?: string;
+  data?: TopCVJobRecord;
+}
+
+interface TopCVJobsQueryParams {
+  page?: number | undefined;
+  per_page?: number | undefined;
+  keyword?: string | undefined;
+  city_id?: string | undefined;
+  province_ids?: string | undefined;
+  category_ids?: string | undefined;
+  category_id?: string | undefined;
+  level_ids?: string | undefined;
+  exp_id?: string | undefined;
+}
 
 const topCVTotalCache = new Map<string, { total: number; timestamp: number }>();
 const CACHE_TTL = 5 * 60 * 1000;
 
-async function fetchTopCVJobs(queryParams: {
-  page?: number;
-  per_page?: number;
-  keyword?: string;
-  city_id?: string;
-  province_ids?: string;
-  category_ids?: string;
-  level_ids?: string;
-  exp_id?: string;
-}) {
+function getQueryString(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && typeof value[0] === "string") return value[0];
+  return undefined;
+}
+
+function extractAxiosErrorMeta(error: unknown): Record<string, unknown> {
+  if (axios.isAxiosError(error)) {
+    return {
+      message: error.message,
+      status: error.response?.status,
+      code: error.code,
+      url: error.config?.url,
+    };
+  }
+  return {
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+async function fetchTopCVJobs(
+  queryParams: TopCVJobsQueryParams,
+): Promise<AxiosResponse<TopCVPaginatedResponse>> {
   const token = await getTopCVAccessToken();
   if (!token) {
     throw new Error("TopCV authentication unavailable");
@@ -26,14 +75,15 @@ async function fetchTopCVJobs(queryParams: {
 
   const page = queryParams.page || 1;
   const per_page = queryParams.per_page || 15;
-  const { keyword, city_id, province_ids, category_ids, level_ids, exp_id } = queryParams;
+  const { keyword, city_id, province_ids, category_ids, category_id, level_ids, exp_id } =
+    queryParams;
 
   // City mapping
   let finalCityId: string | undefined;
   if (city_id) {
-    finalCityId = city_id as string;
+    finalCityId = city_id;
   } else if (province_ids) {
-    const provId = parseInt(province_ids as string, 10);
+    const provId = parseInt(province_ids, 10);
     const topCvCityId = MY_PROVINCE_ID_TO_TOPCV_ID[provId];
     if (topCvCityId) {
       finalCityId = topCvCityId.toString();
@@ -41,21 +91,19 @@ async function fetchTopCVJobs(queryParams: {
   }
 
   // Category mapping
-  let finalCategoryId: string | undefined;
-  if (category_ids) {
-    const categoryIdsStr = String(category_ids).trim();
+  let finalCategoryId: string | undefined = category_id;
+  if (!finalCategoryId && category_ids) {
+    const categoryIdsStr = category_ids.trim();
     if (categoryIdsStr) {
       const myCatIds = categoryIdsStr
         .split(",")
         .map((id) => parseInt(id.trim(), 10))
         .filter((id) => !isNaN(id));
-      if (myCatIds.length >= 1) {
-        const firstId = myCatIds[0];
-        if (firstId !== undefined) {
-          const primaryCat = getPrimaryTopCVCategory(firstId);
-          if (primaryCat) {
-            finalCategoryId = primaryCat.id.toString();
-          }
+      const firstId = myCatIds[0];
+      if (firstId !== undefined) {
+        const primaryCat = getPrimaryTopCVCategory(firstId);
+        if (primaryCat) {
+          finalCategoryId = primaryCat.id.toString();
         }
       }
     }
@@ -64,9 +112,9 @@ async function fetchTopCVJobs(queryParams: {
   // Experience mapping
   let finalExpId: string | undefined;
   if (exp_id) {
-    finalExpId = exp_id as string;
+    finalExpId = exp_id;
   } else if (level_ids) {
-    const levelIdsStr = String(level_ids).trim();
+    const levelIdsStr = level_ids.trim();
     if (levelIdsStr) {
       const myLevelIds = levelIdsStr
         .split(",")
@@ -74,31 +122,38 @@ async function fetchTopCVJobs(queryParams: {
         .filter((id) => !isNaN(id));
       if (myLevelIds.length > 0) {
         const topcvExpIds = getTopCVExpIds(myLevelIds);
-        if (topcvExpIds.length > 0) {
-          finalExpId = (topcvExpIds?.[0] ?? "").toString();
+        const firstExpId = topcvExpIds[0];
+        if (firstExpId !== undefined) {
+          finalExpId = firstExpId.toString();
         }
       }
     }
   }
 
-  const params = {
+  const params: Record<string, string | number> = {
     page,
     per_page,
-    ...(keyword && { keyword }),
-    ...(finalCityId && { city_id: finalCityId }),
-    ...(finalCategoryId && { category_id: finalCategoryId }),
-    ...(finalExpId && { exp_id: finalExpId }),
   };
+  if (keyword) params.keyword = keyword;
+  if (finalCityId) params.city_id = finalCityId;
+  if (finalCategoryId) params.category_id = finalCategoryId;
+  if (finalExpId) params.exp_id = finalExpId;
 
-  const response = await axios.get(`${process.env.TOPCV_JOBS_URL}`, {
-    params,
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    timeout: 5000,
-  });
-
-  return response;
+  try {
+    return await axios.get<TopCVPaginatedResponse>(`${process.env.TOPCV_JOBS_URL}`, {
+      params,
+      headers: {
+        ...TOPCV_BROWSER_HEADERS,
+        Authorization: `Bearer ${token}`,
+      },
+      timeout: 5000,
+    });
+  } catch (error: unknown) {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      invalidateTopCVToken();
+    }
+    throw error;
+  }
 }
 
 export async function getTopCVTotal(params: {
@@ -108,7 +163,7 @@ export async function getTopCVTotal(params: {
   category_id?: string;
   level_ids?: string;
   exp_id?: string;
-}) {
+}): Promise<number> {
   const cacheKey = JSON.stringify(params);
   const cached = topCVTotalCache.get(cacheKey);
 
@@ -137,8 +192,8 @@ export async function getTopCVTotal(params: {
     }
 
     return total;
-  } catch (error) {
-    console.error("Error fetching TopCV total:", error);
+  } catch (error: unknown) {
+    logger.warn("Error fetching TopCV total", extractAxiosErrorMeta(error));
     return 0;
   }
 }
@@ -155,9 +210,9 @@ export async function getTopCVwithOffset(
     level_ids?: string;
     exp_id?: string;
   },
-) {
+): Promise<TopCVJobRecord[]> {
   const TOPCV_PER_PAGE = page_size * 2;
-  const result = [];
+  const result: TopCVJobRecord[] = [];
   let remaining = limit;
 
   let page = Math.floor(offset / TOPCV_PER_PAGE) + 1;
@@ -180,8 +235,8 @@ export async function getTopCVwithOffset(
       remaining -= slice.length;
       page++;
       index = 0;
-    } catch (error) {
-      console.error("Error in getTopCVwithOffset:", error);
+    } catch (error: unknown) {
+      logger.warn("Error in getTopCVwithOffset", extractAxiosErrorMeta(error));
       break;
     }
   }
@@ -190,12 +245,18 @@ export async function getTopCVwithOffset(
 }
 
 export async function listTopCVJobs(req: Request, res: Response) {
-  const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
-  const per_page = Math.min(100, Math.max(1, parseInt(req.query.per_page as string, 10) || 15));
+  const page = Math.max(1, parseInt(getQueryString(req.query.page) ?? "1", 10) || 1);
+  const per_page = Math.min(100, Math.max(1, parseInt(getQueryString(req.query.per_page) ?? "15", 10) || 15));
 
   try {
     const response = await fetchTopCVJobs({
-      ...req.query,
+      keyword: getQueryString(req.query.keyword),
+      city_id: getQueryString(req.query.city_id),
+      province_ids: getQueryString(req.query.province_ids),
+      category_ids: getQueryString(req.query.category_ids),
+      category_id: getQueryString(req.query.category_id),
+      level_ids: getQueryString(req.query.level_ids),
+      exp_id: getQueryString(req.query.exp_id),
       page,
       per_page,
     });
@@ -205,27 +266,26 @@ export async function listTopCVJobs(req: Request, res: Response) {
       return res.status(200).json({
         success: true,
         data: [],
-        warning: data.message || "TopCV API error",
+        warning: data.message || MessageUtil.get("TOPCV_SERVICE_UNAVAILABLE"),
         pagination: { total: 0, perPage: per_page, currentPage: page },
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       data: data.data?.data || [],
       pagination: {
         total: data.data?.total || 0,
-        perPage: data.data?.perPage || per_page,
-        currentPage: data.data?.currentPage || page,
+        perPage: Number(data.data?.perPage) || per_page,
+        currentPage: Number(data.data?.currentPage) || page,
       },
     });
-  } catch (error: any) {
-    console.warn("TopCV API temporarily unavailable (Cloudflare/Network):", error.message);
-    // Graceful fallback: return an empty array to avoid crashing the frontend
-    res.status(200).json({
+  } catch (error: unknown) {
+    logger.warn("TopCV list API unavailable", extractAxiosErrorMeta(error));
+    return res.status(200).json({
       success: true,
       data: [],
-      warning: "TopCV service is temporarily unavailable (Cloudflare WAF).",
+      warning: MessageUtil.get("TOPCV_SERVICE_UNAVAILABLE"),
       pagination: {
         total: 0,
         perPage: per_page,
@@ -236,21 +296,26 @@ export async function listTopCVJobs(req: Request, res: Response) {
 }
 
 export async function getTopCVJobDetail(req: Request, res: Response) {
-  const { id } = req.params;
+  const rawId = req.params.id;
+  const id = Array.isArray(rawId) ? rawId[0] : rawId;
+
   try {
     const token = await getTopCVAccessToken();
     if (!token) {
-      return res.status(404).json({
+      return res.status(503).json({
         success: false,
-        message: "Unable to connect to TopCV at this time (external service unavailable).",
+        message: MessageUtil.get("TOPCV_SERVICE_UNAVAILABLE"),
       });
     }
-    const response = await axios.get(`${process.env.TOPCV_JOBS_URL}/${id}`, {
+
+    const response = await axios.get<TopCVDetailResponse>(`${process.env.TOPCV_JOBS_URL}/${id}`, {
       headers: {
+        ...TOPCV_BROWSER_HEADERS,
         Authorization: `Bearer ${token}`,
       },
       timeout: 5000,
     });
+
     const { data } = response;
     if (!data.success) {
       return res.status(502).json({
@@ -258,24 +323,32 @@ export async function getTopCVJobDetail(req: Request, res: Response) {
         message: data.message || "TopCV API error",
       });
     }
-    res.status(200).json({
+
+    return res.status(200).json({
       success: true,
       data: data.data,
     });
-  } catch (error: any) {
-    if (error.code === "ECONNABORTED") {
-      return res.status(504).json({
-        success: false,
-        message: MessageUtil.get("TOPCV_API_TIMEOUT"),
-      });
+  } catch (error: unknown) {
+    if (axios.isAxiosError(error)) {
+      if (error.response?.status === 401) {
+        invalidateTopCVToken();
+      }
+      if (error.code === "ECONNABORTED") {
+        return res.status(504).json({
+          success: false,
+          message: MessageUtil.get("TOPCV_API_TIMEOUT"),
+        });
+      }
+      if (error.response?.status === 404) {
+        return res.status(404).json({
+          success: false,
+          message: MessageUtil.get("JOB_NOT_FOUND"),
+        });
+      }
     }
-    console.error("TopCV API error in getTopCVJobDetail:", {
-      message: error.message,
-      status: error.response?.status,
-      data: error.response?.data,
-      url: error.config?.url,
-    });
-    res.status(502).json({
+
+    logger.warn("TopCV API error in getTopCVJobDetail", extractAxiosErrorMeta(error));
+    return res.status(502).json({
       success: false,
       message: MessageUtil.get("NETWORK_ERROR_OR_TOPCV_UNAVAILABLE"),
     });
@@ -283,7 +356,7 @@ export async function getTopCVJobDetail(req: Request, res: Response) {
 }
 
 export async function getTopCVJobRecommend(req: Request, res: Response) {
-  const { email, page = 1, per_page = 20, city_id, province_id } = req.query;
+  const email = getQueryString(req.query.email);
   if (!email) {
     return res.status(400).json({
       success: false,
@@ -291,18 +364,23 @@ export async function getTopCVJobRecommend(req: Request, res: Response) {
     });
   }
 
+  const page = Math.max(1, parseInt(getQueryString(req.query.page) ?? "1", 10) || 1);
+  const per_page = Math.min(100, Math.max(1, parseInt(getQueryString(req.query.per_page) ?? "20", 10) || 20));
+  const city_id = getQueryString(req.query.city_id);
+  const province_id = getQueryString(req.query.province_id);
+
   let finalCityId: string | undefined;
   if (city_id) {
-    finalCityId = city_id as string;
+    finalCityId = city_id;
   } else if (province_id) {
-    const provId = parseInt(province_id as string, 10);
+    const provId = parseInt(province_id, 10);
     const topCvCityId = MY_PROVINCE_ID_TO_TOPCV_ID[provId];
     if (topCvCityId) {
       finalCityId = topCvCityId.toString();
     }
   }
 
-  const params: Record<string, any> = { email, page, per_page };
+  const params: Record<string, string | number> = { email, page, per_page };
   if (finalCityId) params.city_id = finalCityId;
 
   try {
@@ -312,41 +390,51 @@ export async function getTopCVJobRecommend(req: Request, res: Response) {
         success: true,
         data: [],
         warning: MessageUtil.get("TOPCV_AUTHENTICATION_UNAVAILABLE"),
-        pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
+        pagination: { total: 0, perPage: per_page, currentPage: page },
       });
     }
-    const response = await axios.get(`${process.env.TOPCV_JOBS_URL}/recommend`, {
-      params,
-      headers: {
-        Authorization: `Bearer ${token}`,
+
+    const response = await axios.get<TopCVPaginatedResponse>(
+      `${process.env.TOPCV_JOBS_URL}/recommend`,
+      {
+        params,
+        headers: {
+          ...TOPCV_BROWSER_HEADERS,
+          Authorization: `Bearer ${token}`,
+        },
+        timeout: 5000,
       },
-      timeout: 5000,
-    });
+    );
+
     const { data } = response;
     if (!data.success) {
       return res.status(200).json({
         success: true,
         data: [],
-        warning: data.message || "TopCV API error",
-        pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
+        warning: data.message || MessageUtil.get("TOPCV_SERVICE_UNAVAILABLE"),
+        pagination: { total: 0, perPage: per_page, currentPage: page },
       });
     }
-    res.status(200).json({
+
+    return res.status(200).json({
       success: true,
       data: data.data?.data || [],
       pagination: {
         total: data.data?.total || 0,
-        perPage: data.data?.perPage || per_page,
-        currentPage: data.data?.currentPage || page,
+        perPage: Number(data.data?.perPage) || per_page,
+        currentPage: Number(data.data?.currentPage) || page,
       },
     });
-  } catch (error: any) {
-    console.warn("TopCV Recommend API unavailable:", error.message);
-    res.status(200).json({
+  } catch (error: unknown) {
+    if (axios.isAxiosError(error) && error.response?.status === 401) {
+      invalidateTopCVToken();
+    }
+    logger.warn("TopCV Recommend API unavailable", extractAxiosErrorMeta(error));
+    return res.status(200).json({
       success: true,
       data: [],
-      warning: "TopCV API is temporarily unresponsive.",
-      pagination: { total: 0, perPage: Number(per_page) || 20, currentPage: Number(page) || 1 },
+      warning: MessageUtil.get("TOPCV_SERVICE_UNAVAILABLE"),
+      pagination: { total: 0, perPage: per_page, currentPage: page },
     });
   }
 }

@@ -2,7 +2,7 @@
  * @openapi
  * tags:
  *   - name: Company Analytics
- *     description: Advanced recruitment analytics and CSV reporting for employers and admins
+ *     description: Advanced recruitment analytics and CSV reporting for employers, managers, and admins
  *
  * /api/companies/{id}/stats/advanced:
  *   get:
@@ -30,14 +30,14 @@
  *           type: string
  *           format: date
  *           example: "2026-11-01"
- *         description: Start date in YYYY-MM-DD format
+ *         description: Start date (valid calendar date in YYYY-MM-DD format)
  *       - in: query
  *         name: to
  *         schema:
  *           type: string
  *           format: date
  *           example: "2026-12-06"
- *         description: End date in YYYY-MM-DD format
+ *         description: End date (valid calendar date in YYYY-MM-DD format)
  *       - in: query
  *         name: job_id
  *         schema:
@@ -96,7 +96,7 @@
  *           type: integer
  *     responses:
  *       200:
- *         description: CSV file download containing job performance metrics
+ *         description: UTF-8 BOM CSV file download containing job performance metrics
  *         content:
  *           text/csv:
  *             schema:

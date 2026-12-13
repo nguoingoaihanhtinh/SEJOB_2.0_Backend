@@ -1,8 +1,9 @@
 import { JobRepository } from "@/repositories/job.repository";
 import { StudentRepository } from "@/repositories/student.repository";
 import ApplicationRepository from "@/repositories/application.repository";
+import companyRepository from "@/repositories/company.repository";
 import jobInvitationsRepository from "@/repositories/job_invitations.repository";
-import jobInvitationsService from "@/services/job_invitations.service";
+import { InvitationStatus } from "@/types/common";
 import SimilarityService from "./similarity.service";
 import FeatureExtractionService from "./feature-extraction.service";
 import { ForbiddenError, NotFoundError } from "@/utils/errors";
@@ -278,32 +279,40 @@ export class RecommendationService {
       throw new NotFoundError({ message: MessageUtil.get("JOB_NOT_FOUND") });
     }
 
-    // 1b. Verify job ownership when requester is an Employer
-    if (options?.requesterRole === "Employer" && options.requesterUserId) {
-      const company = await jobInvitationsService.getCompanyByEmployerUserId(options.requesterUserId);
-      if (job.company_id !== company.id) {
+    // 1b. Fail-closed job ownership check
+    const role = options?.requesterRole;
+    if (role === "Admin" || role === "Manager") {
+      // Admin and Manager can view matching candidates for any job
+    } else if (role === "Employer") {
+      if (!options?.requesterUserId) {
         throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_JOB_ACCESS") });
       }
+      const company = await companyRepository.findSummaryByUserId(options.requesterUserId);
+      if (!company || job.company_id !== company.id) {
+        throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_JOB_ACCESS") });
+      }
+    } else {
+      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_JOB_ACCESS") });
     }
 
     // 2. Extract features from job
     const jobVector = await this.featureService.extractJobFeatures(job);
 
-    // 3. Load all students and current invitation status map for this job
-    const [students, invitedMap] = await Promise.all([
+    // 3. Load all students, invitation statuses, and applicant user IDs for this job
+    const [students, invitedMap, applicantUserIds] = await Promise.all([
       this.getStudentsWithCache({
         limit: 500,
         page: 1,
       }),
       jobInvitationsRepository.findInvitedMapByJob(jobId),
+      ApplicationRepository.findApplicantUserIdsByJobId(jobId),
     ]);
 
     if (students.length === 0) {
       return [];
     }
 
-    // 4. Batch load all applications (FIX N+1 QUERY)
-    // Note: Load applications for each user separately since ApplicationRepository doesn't support batch user_ids
+    // 4. Batch load student applications for feature extraction
     const applicationPromises = students.map((student) =>
       ApplicationRepository.findAll({
         user_id: student.user_id,
@@ -324,7 +333,7 @@ export class RecommendationService {
     const scoredStudents = await Promise.all(
       students.map(async (student) => {
         const applications = applicationsByUser.get(student.user_id) || [];
-        const isApplied = applications.some((app) => this.getJobIdFromApplication(app) === jobId);
+        const isApplied = applicantUserIds.has(student.user_id);
 
         const studentVector = await this.featureService.extractStudentFeatures({
           student,
@@ -343,12 +352,15 @@ export class RecommendationService {
       .slice(0, limit)
       .map((item) => {
         const invitationStatus = invitedMap.get(item.student.user_id) ?? null;
+        const isInvited =
+          invitationStatus === InvitationStatus.Pending ||
+          invitationStatus === InvitationStatus.Accepted;
         return {
           ...item.student,
           match_score: Number(item.score.toFixed(4)),
           match_percentage: Number((item.score * 100).toFixed(2)),
           is_applied: item.isApplied,
-          is_invited: invitationStatus !== null,
+          is_invited: isInvited,
           invitation_status: invitationStatus,
         };
       });

@@ -1,12 +1,17 @@
 import { AdvancedStatsQueryDTO, StatsGroupBy, StatsPreset } from "@/dtos/company/AdvancedStats.dto";
 import companyStatsRepository, {
   ApplicationStatsRow,
+  CompanySummaryRow,
   InvitationStatsRow,
   JobStatsRow,
 } from "@/repositories/company_stats.repository";
 import { ApplicationStatus, InvitationStatus } from "@/types/common";
+import { Database } from "@/types/database";
 import { ForbiddenError, NotFoundError } from "@/utils/errors";
 import { MessageUtil } from "@/utils/MessageUtil";
+
+type JobStatusEnum = Database["public"]["Enums"]["jobstatus"];
+const APPROVED_JOB_STATUS: JobStatusEnum = "Approved";
 
 interface ResolvedDateRange {
   preset: StatsPreset | "custom";
@@ -103,12 +108,19 @@ function roundToTwo(value: number): number {
 
 function calculateGrowthPercent(current: number, previous: number): number | null {
   if (previous === 0 && current === 0) return 0;
-  if (previous === 0) return 100;
+  if (previous === 0) return null;
   return roundToTwo(((current - previous) / previous) * 100);
 }
 
 function isHiredOrOffered(status: string | null): boolean {
   return status === ApplicationStatus.Hired || status === ApplicationStatus.Offered;
+}
+
+function isJobActive(job: JobStatsRow, nowMs: number): boolean {
+  if (job.status !== APPROVED_JOB_STATUS) return false;
+  if (!job.job_deadline) return true;
+  const deadlineMs = Date.parse(job.job_deadline);
+  return Number.isNaN(deadlineMs) || deadlineMs >= nowMs;
 }
 
 function resolveDateRange(query: AdvancedStatsQueryDTO): ResolvedDateRange {
@@ -184,28 +196,52 @@ function getBucketKey(dateIso: string, groupBy: StatsGroupBy): string {
   return `${year}-${month}-${day}`;
 }
 
+const CSV_FORMULA_PREFIX_REGEX = /^[\s]*[=+\-@\t\r]/;
+
 function escapeCsvCell(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? "" : String(value);
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const raw = value === null || value === undefined ? "" : String(value);
+  const safe = CSV_FORMULA_PREFIX_REGEX.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return str;
+  return safe;
+}
+
+interface StatsRequester {
+  userId?: number | undefined;
+  role?: string | undefined;
 }
 
 class CompanyStatsService {
+  private async authorizeAndGetCompany(
+    companyId: number,
+    requester?: StatsRequester,
+  ): Promise<CompanySummaryRow> {
+    const company = await companyStatsRepository.findCompanyById(companyId);
+    if (!company) {
+      throw new NotFoundError({ message: MessageUtil.get("COMPANY_NOT_FOUND") });
+    }
+
+    const role = requester?.role;
+    const isAdminOrManager = role === "Admin" || role === "Manager";
+    const isOwnerEmployer =
+      role === "Employer" &&
+      requester?.userId !== undefined &&
+      company.user_id === requester.userId;
+
+    if (!isAdminOrManager && !isOwnerEmployer) {
+      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_INSUFFICIENT_PERMISSIONS") });
+    }
+
+    return company;
+  }
+
   async getAdvancedStats(
     companyId: number,
     query: AdvancedStatsQueryDTO,
-    requester?: { userId?: number | undefined; role?: string | undefined },
+    requester?: StatsRequester,
   ): Promise<AdvancedCompanyStatsResponse> {
-    const company = await companyStatsRepository.findCompanyById(companyId);
-    if (!company) {
-      throw new NotFoundError({ message: MessageUtil.get("COMPANY_NOT_FOUND") || "Company not found" });
-    }
-
-    if (requester?.role === "Employer" && company.user_id !== requester.userId) {
-      throw new ForbiddenError({ message: MessageUtil.get("FORBIDDEN_INSUFFICIENT_PERMISSIONS") });
-    }
+    const company = await this.authorizeAndGetCompany(companyId, requester);
 
     const range = resolveDateRange(query);
     const currentFilter = {
@@ -245,15 +281,17 @@ class CompanyStatsService {
     for (const app of applications) {
       if (!app.created_at) continue;
       const createdMs = new Date(app.created_at).getTime();
+      if (Number.isNaN(createdMs)) continue;
+
       if (app.reviewed_at) {
         const reviewedMs = new Date(app.reviewed_at).getTime();
-        if (reviewedMs >= createdMs) {
+        if (!Number.isNaN(reviewedMs) && reviewedMs >= createdMs) {
           reviewDurations.push((reviewedMs - createdMs) / MS_PER_HOUR);
         }
       }
       if (isHiredOrOffered(app.status) && app.updated_at) {
         const updatedMs = new Date(app.updated_at).getTime();
-        if (updatedMs >= createdMs) {
+        if (!Number.isNaN(updatedMs) && updatedMs >= createdMs) {
           hireDurations.push((updatedMs - createdMs) / MS_PER_HOUR);
         }
       }
@@ -339,7 +377,7 @@ class CompanyStatsService {
       },
       overview: {
         totalJobs: jobs.length,
-        activeJobs: jobs.filter((j) => j.status === "Approved").length,
+        activeJobs: jobs.filter((j) => isJobActive(j, Date.now())).length,
         totalApplications,
         hiredOrOfferedCount,
         conversionRate,
@@ -425,9 +463,24 @@ class CompanyStatsService {
   async exportJobPerformanceCsv(
     companyId: number,
     query: AdvancedStatsQueryDTO,
-    requester?: { userId?: number | undefined; role?: string | undefined },
+    requester?: StatsRequester,
   ): Promise<string> {
-    const stats = await this.getAdvancedStats(companyId, query, requester);
+    await this.authorizeAndGetCompany(companyId, requester);
+
+    const range = resolveDateRange(query);
+    const currentFilter = {
+      fromIso: range.fromIso,
+      toIso: range.toIso,
+      jobId: query.job_id,
+    };
+
+    const [jobs, applications, invitations] = await Promise.all([
+      companyStatsRepository.findJobsByCompany(companyId, query.job_id),
+      companyStatsRepository.findApplicationsByCompany(companyId, currentFilter),
+      companyStatsRepository.findInvitationsByCompany(companyId, currentFilter),
+    ]);
+
+    const jobPerformance = this.buildJobPerformance(jobs, applications, invitations);
 
     const headers = [
       "Job ID",
@@ -444,7 +497,7 @@ class CompanyStatsService {
     ];
 
     const lines = [headers.join(",")];
-    for (const item of stats.jobPerformance) {
+    for (const item of jobPerformance) {
       lines.push(
         [
           escapeCsvCell(item.jobId),
@@ -462,7 +515,7 @@ class CompanyStatsService {
       );
     }
 
-    return lines.join("\n");
+    return `\uFEFF${lines.join("\n")}`;
   }
 }
 

@@ -49,12 +49,12 @@
  *               file:
  *                 type: string
  *                 format: binary
- *                 description: Excel (.xlsx, .xls) or CSV (.csv) file containing student rows
+ *                 description: Excel (.xlsx) or CSV (.csv) file containing up to 500 student rows
  *     responses:
  *       200:
  *         description: Import completed with per-row status and temporary passwords for newly created accounts
  *       400:
- *         description: Missing file, unsupported file type, or empty spreadsheet
+ *         description: Missing file, unsupported file type, invalid spreadsheet, empty data, or row limit exceeded (max 500)
  *       401:
  *         description: Unauthorized
  *       403:
