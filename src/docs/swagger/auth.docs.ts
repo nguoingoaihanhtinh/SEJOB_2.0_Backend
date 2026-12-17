@@ -67,6 +67,9 @@
  *                           type: string
  *                         is_verified:
  *                           type: boolean
+ *                         must_change_password:
+ *                           type: boolean
+ *                           description: True while the account still uses a temporary password (e.g. from the student import). Also returned by GET /api/auth/me.
  *                         created_at:
  *                           type: string
  *                           format: date-time
@@ -77,6 +80,41 @@
  *         description: Invalid credentials
  *       401:
  *         description: Unauthorized
+ */
+
+/**
+ * @swagger
+ * /api/auth/google:
+ *   post:
+ *     summary: One-click login with a school Google Workspace account
+ *     description: >
+ *       Accepts the ID token (credential) returned by Google Identity Services. The server verifies it against
+ *       GOOGLE_CLIENT_ID and accepts only verified emails on the school domain whose hosted domain (hd) equals
+ *       GOOGLE_ALLOWED_HD (default gm.uit.edu.vn). The first sign-in creates a Student account with
+ *       open_for_opportunities = false. Sets the same cookies as /api/auth/login.
+ *     tags: [Auth]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [credential]
+ *             properties:
+ *               credential:
+ *                 type: string
+ *                 description: Google ID token (JWT)
+ *     responses:
+ *       200:
+ *         description: Signed in; access_token and refresh_token cookies set. Same body as /api/auth/login.
+ *       400:
+ *         description: Missing credential, or the account is deactivated
+ *       401:
+ *         description: Invalid or expired Google credential
+ *       403:
+ *         description: Email not verified, or not a school Workspace account
+ *       500:
+ *         description: GOOGLE_CLIENT_ID is not configured
  */
 
 /**

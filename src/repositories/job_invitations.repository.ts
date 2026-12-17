@@ -117,6 +117,21 @@ class JobInvitationsRepository {
     return (data as JobInvitation | null) ?? null;
   }
 
+  /**
+   * Invitations a company created since `sinceIso`, whatever their status now
+   * (cancelled ones count too, so invite-then-cancel cannot get around the daily limit).
+   */
+  async countCreatedByCompanySince(companyId: number, sinceIso: string): Promise<number> {
+    const { count, error } = await supabase
+      .from("job_invitations")
+      .select("id", { count: "exact", head: true })
+      .eq("company_id", companyId)
+      .gte("created_at", sinceIso);
+
+    if (error) throw error;
+    return count ?? 0;
+  }
+
   async findInvitedMapByJob(jobId: number): Promise<Map<number, InvitationStatus>> {
     const PAGE_SIZE = 1000;
     const MAX_ROWS = 50_000;

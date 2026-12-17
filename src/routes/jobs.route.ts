@@ -11,6 +11,7 @@ import {
   listMergedJobs,
   userRecommendationJobs,
   suggestJobs,
+  recordJobView,
 } from "@/handlers/jobs.handler";
 import { authenticate, extractUser } from "@/middlewares/auth.middleware";
 import { authorizeRoles } from "@/middlewares/authorizeRoles";
@@ -22,6 +23,7 @@ router.get("/", extractUser, listJobs);
 router.get("/merged", listMergedJobs);
 router.get("/suggest", suggestJobs);          // ⚡ autocomplete — phải trước /:id
 router.get("/:id", getJob);
+router.post("/:id/views", recordJobView); // public; sign-in optional (read inside the handler)
 router.get("/company/:id", listJobsByCompany);
 // router.get("/recommendation", listJobsByCompany);
 router.get("/recommendation/me", authenticate, authorizeRoles("Student"), userRecommendationJobs);

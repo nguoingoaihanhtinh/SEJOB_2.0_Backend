@@ -9,6 +9,14 @@ import { ApplicationStatus, InvitationStatus } from "@/types/common";
 import { Database } from "@/types/database";
 import { ForbiddenError, NotFoundError } from "@/utils/errors";
 import { MessageUtil } from "@/utils/MessageUtil";
+import jobViewsRepository, { JobViewRow } from "@/repositories/job_views.repository";
+import {
+  CumulativeFunnelItem,
+  averageTimeToHireHours as computeAverageTimeToHireHours,
+  buildCumulativeFunnel,
+  groupHistoryByApplication,
+  ratePercent,
+} from "@/services/stats/recruitment-metrics";
 
 type JobStatusEnum = Database["public"]["Enums"]["jobstatus"];
 const APPROVED_JOB_STATUS: JobStatusEnum = "Approved";
@@ -30,6 +38,7 @@ export interface FunnelStageItem {
 
 export interface TimelineBucketItem {
   period: string;
+  views: number;
   applications: number;
   hired: number;
   invitations: number;
@@ -40,6 +49,9 @@ export interface JobPerformanceItem {
   title: string;
   status: string;
   quantity: number | null;
+  viewsCount: number;
+  /** applicationsCount / viewsCount in %, null when the job has no recorded views. */
+  viewToApplyRate: number | null;
   applicationsCount: number;
   shortlistedCount: number;
   interviewCount: number;
@@ -64,18 +76,26 @@ export interface AdvancedCompanyStatsResponse {
   overview: {
     totalJobs: number;
     activeJobs: number;
+    viewsCount: number;
+    /** totalApplications / viewsCount in %, null when there are no recorded views. */
+    viewToApplyRate: number | null;
     totalApplications: number;
     hiredOrOfferedCount: number;
     conversionRate: number;
     averageReviewHours: number | null;
+    /** From applying to the first Offered/Hired change in the status history. */
     averageTimeToHireHours: number | null;
     growth: {
+      viewsPercent: number | null;
       applicationsPercent: number | null;
       hiredPercent: number | null;
       invitationsPercent: number | null;
     };
   };
-  funnel: FunnelStageItem[];
+  /** Cumulative: applications that ever reached each stage (from the status history). */
+  funnel: CumulativeFunnelItem[];
+  /** Snapshot: applications currently in each status (the previous meaning of `funnel`). */
+  statusBreakdown: FunnelStageItem[];
   invitations: {
     totalSent: number;
     pending: number;
@@ -256,17 +276,28 @@ class CompanyStatsService {
       companyStatsRepository.findInvitationsByCompany(companyId, currentFilter),
     ]);
 
+    const jobIds = jobs.map((j) => j.id);
+    const [views, statusHistory] = await Promise.all([
+      jobIds.length ? jobViewsRepository.findByJobIds(jobIds, currentFilter) : Promise.resolve([] as JobViewRow[]),
+      applications.length
+        ? companyStatsRepository.findStatusHistory(applications.map((a) => a.id))
+        : Promise.resolve([]),
+    ]);
+    const historyByApp = groupHistoryByApplication(statusHistory);
+
     let prevApplications: ApplicationStatsRow[] = [];
     let prevInvitations: InvitationStatsRow[] = [];
+    let prevViews: JobViewRow[] = [];
     if (range.prevFromIso && range.prevToIso) {
       const prevFilter = {
         fromIso: range.prevFromIso,
         toIso: range.prevToIso,
         jobId: query.job_id,
       };
-      [prevApplications, prevInvitations] = await Promise.all([
+      [prevApplications, prevInvitations, prevViews] = await Promise.all([
         companyStatsRepository.findApplicationsByCompany(companyId, prevFilter),
         companyStatsRepository.findInvitationsByCompany(companyId, prevFilter),
+        jobIds.length ? jobViewsRepository.findByJobIds(jobIds, prevFilter) : Promise.resolve([] as JobViewRow[]),
       ]);
     }
 
@@ -275,46 +306,38 @@ class CompanyStatsService {
     const conversionRate =
       totalApplications > 0 ? roundToTwo((hiredOrOfferedCount / totalApplications) * 100) : 0;
 
-    // Average review & time-to-hire hours
+    // Average review hours (from reviewed_at)
     const reviewDurations: number[] = [];
-    const hireDurations: number[] = [];
     for (const app of applications) {
-      if (!app.created_at) continue;
+      if (!app.created_at || !app.reviewed_at) continue;
       const createdMs = new Date(app.created_at).getTime();
-      if (Number.isNaN(createdMs)) continue;
-
-      if (app.reviewed_at) {
-        const reviewedMs = new Date(app.reviewed_at).getTime();
-        if (!Number.isNaN(reviewedMs) && reviewedMs >= createdMs) {
-          reviewDurations.push((reviewedMs - createdMs) / MS_PER_HOUR);
-        }
-      }
-      if (isHiredOrOffered(app.status) && app.updated_at) {
-        const updatedMs = new Date(app.updated_at).getTime();
-        if (!Number.isNaN(updatedMs) && updatedMs >= createdMs) {
-          hireDurations.push((updatedMs - createdMs) / MS_PER_HOUR);
-        }
+      const reviewedMs = new Date(app.reviewed_at).getTime();
+      if (!Number.isNaN(createdMs) && !Number.isNaN(reviewedMs) && reviewedMs >= createdMs) {
+        reviewDurations.push((reviewedMs - createdMs) / MS_PER_HOUR);
       }
     }
 
     const averageReviewHours = reviewDurations.length
       ? roundToTwo(reviewDurations.reduce((sum, v) => sum + v, 0) / reviewDurations.length)
       : null;
-    const averageTimeToHireHours = hireDurations.length
-      ? roundToTwo(hireDurations.reduce((sum, v) => sum + v, 0) / hireDurations.length)
-      : null;
+    // From the first Offered/Hired change in the status history, not applications.updated_at
+    // (which moves on any later edit).
+    const averageTimeToHireHours = computeAverageTimeToHireHours(applications, historyByApp);
 
     // Growth vs previous period
     const hasComparison = Boolean(range.prevFromIso && range.prevToIso);
     const prevHiredCount = prevApplications.filter((a) => isHiredOrOffered(a.status)).length;
 
-    // Funnel breakdown
+    // Cumulative funnel: applications that ever reached each stage
+    const funnel = buildCumulativeFunnel(applications, historyByApp);
+
+    // Snapshot: applications currently in each status
     const statusCountMap = new Map<string, number>();
     for (const app of applications) {
       const st = app.status ?? ApplicationStatus.Applied;
       statusCountMap.set(st, (statusCountMap.get(st) ?? 0) + 1);
     }
-    const funnel: FunnelStageItem[] = FUNNEL_ORDER.map((status) => {
+    const statusBreakdown: FunnelStageItem[] = FUNNEL_ORDER.map((status) => {
       const count = statusCountMap.get(status) ?? 0;
       return {
         status,
@@ -337,10 +360,15 @@ class CompanyStatsService {
     const ensureBucket = (period: string): TimelineBucketItem => {
       const existing = timelineMap.get(period);
       if (existing) return existing;
-      const created: TimelineBucketItem = { period, applications: 0, hired: 0, invitations: 0 };
+      const created: TimelineBucketItem = { period, views: 0, applications: 0, hired: 0, invitations: 0 };
       timelineMap.set(period, created);
       return created;
     };
+
+    for (const view of views) {
+      if (!view.created_at) continue;
+      ensureBucket(getBucketKey(view.created_at, range.groupBy)).views += 1;
+    }
 
     for (const app of applications) {
       if (!app.created_at) continue;
@@ -361,7 +389,7 @@ class CompanyStatsService {
     );
 
     // Per-job performance
-    const jobPerformance = this.buildJobPerformance(jobs, applications, invitations);
+    const jobPerformance = this.buildJobPerformance(jobs, applications, invitations, views);
 
     return {
       company: {
@@ -378,12 +406,15 @@ class CompanyStatsService {
       overview: {
         totalJobs: jobs.length,
         activeJobs: jobs.filter((j) => isJobActive(j, Date.now())).length,
+        viewsCount: views.length,
+        viewToApplyRate: ratePercent(totalApplications, views.length),
         totalApplications,
         hiredOrOfferedCount,
         conversionRate,
         averageReviewHours,
         averageTimeToHireHours,
         growth: {
+          viewsPercent: hasComparison ? calculateGrowthPercent(views.length, prevViews.length) : null,
           applicationsPercent: hasComparison
             ? calculateGrowthPercent(totalApplications, prevApplications.length)
             : null,
@@ -396,6 +427,7 @@ class CompanyStatsService {
         },
       },
       funnel,
+      statusBreakdown,
       invitations: {
         totalSent: totalInvitations,
         pending: invPending,
@@ -413,7 +445,13 @@ class CompanyStatsService {
     jobs: JobStatsRow[],
     applications: ApplicationStatsRow[],
     invitations: InvitationStatsRow[],
+    views: JobViewRow[],
   ): JobPerformanceItem[] {
+    const viewsByJob = new Map<number, number>();
+    for (const view of views) {
+      viewsByJob.set(view.job_id, (viewsByJob.get(view.job_id) ?? 0) + 1);
+    }
+
     const appsByJob = new Map<number, ApplicationStatsRow[]>();
     for (const app of applications) {
       const list = appsByJob.get(app.job_id) ?? [];
@@ -443,11 +481,15 @@ class CompanyStatsService {
         const conversionRate =
           applicationsCount > 0 ? roundToTwo((hiredOrOfferedCount / applicationsCount) * 100) : 0;
 
+        const viewsCount = viewsByJob.get(job.id) ?? 0;
+
         return {
           jobId: job.id,
           title: job.title ?? `Job #${job.id}`,
           status: job.status ?? "Unknown",
           quantity: job.quantity,
+          viewsCount,
+          viewToApplyRate: ratePercent(applicationsCount, viewsCount),
           applicationsCount,
           shortlistedCount,
           interviewCount,
@@ -480,13 +522,21 @@ class CompanyStatsService {
       companyStatsRepository.findInvitationsByCompany(companyId, currentFilter),
     ]);
 
-    const jobPerformance = this.buildJobPerformance(jobs, applications, invitations);
+    const views = jobs.length
+      ? await jobViewsRepository.findByJobIds(
+          jobs.map((j) => j.id),
+          currentFilter,
+        )
+      : [];
+    const jobPerformance = this.buildJobPerformance(jobs, applications, invitations, views);
 
     const headers = [
       "Job ID",
       "Job Title",
       "Status",
       "Target Quantity",
+      "Views",
+      "View to Apply Rate (%)",
       "Total Applications",
       "Shortlisted",
       "Interview Scheduled",
@@ -504,6 +554,8 @@ class CompanyStatsService {
           escapeCsvCell(item.title),
           escapeCsvCell(item.status),
           escapeCsvCell(item.quantity),
+          escapeCsvCell(item.viewsCount),
+          escapeCsvCell(item.viewToApplyRate),
           escapeCsvCell(item.applicationsCount),
           escapeCsvCell(item.shortlistedCount),
           escapeCsvCell(item.interviewCount),
