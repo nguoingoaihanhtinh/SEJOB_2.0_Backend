@@ -1,6 +1,15 @@
 import _ from "lodash";
+import crypto from "crypto";
 import * as bcrypt from "bcrypt";
-import { BadRequestError, NotFoundError } from "@/utils/errors";
+import { OAuth2Client, TokenPayload } from "google-auth-library";
+import {
+  BadRequestError,
+  ForbiddenError,
+  InternalServerError,
+  NotFoundError,
+  UnauthorizedError,
+} from "@/utils/errors";
+import logger from "@/utils/logger";
 import userRepository from "@/repositories/user.repository";
 import { CreateUserDto } from "@/dtos/user/CreateUser.dto";
 import { UpdateUserDto } from "@/dtos/user/UpdateUser.dto";
@@ -52,6 +61,126 @@ export class UserService {
 
     return {
       user,
+      token,
+    };
+  }
+
+  /**
+   * Verify a Google Workspace ID token and sign in (or auto-provision) a UIT Student account.
+   */
+  async loginWithGoogle(input: { credential: string }) {
+    const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
+    if (!clientId) {
+      throw new InternalServerError({ message: MessageUtil.get("GOOGLE_AUTH_NOT_CONFIGURED") });
+    }
+
+    const allowedDomain = (process.env.GOOGLE_ALLOWED_DOMAIN || "@gm.uit.edu.vn").trim().toLowerCase();
+    const oauthClient = new OAuth2Client(clientId);
+
+    let payload: TokenPayload | undefined;
+    try {
+      const ticket = await oauthClient.verifyIdToken({
+        idToken: input.credential,
+        audience: clientId,
+      });
+      payload = ticket.getPayload();
+    } catch {
+      throw new UnauthorizedError({ message: MessageUtil.get("INVALID_GOOGLE_TOKEN") });
+    }
+
+    if (!payload?.email) {
+      throw new UnauthorizedError({ message: MessageUtil.get("INVALID_GOOGLE_TOKEN") });
+    }
+
+    if (!payload.email_verified) {
+      throw new ForbiddenError({ message: MessageUtil.get("GOOGLE_EMAIL_NOT_VERIFIED") });
+    }
+
+    const email = payload.email.trim().toLowerCase();
+    if (!email.endsWith(allowedDomain)) {
+      throw new ForbiddenError({ message: MessageUtil.get("GOOGLE_DOMAIN_NOT_ALLOWED") });
+    }
+
+    const existingUser = await userRepository.findOne({
+      email,
+      fields: userRepository.fields + ", is_active",
+    });
+
+    let targetUser: { user_id: number; email: string; role: User["role"] };
+
+    if (existingUser) {
+      if (existingUser.is_active === false) {
+        throw new ForbiddenError({ message: MessageUtil.get("ACCOUNT_IS_DEACTIVATED") });
+      }
+      targetUser = existingUser;
+    } else {
+      const randomPassword = crypto.randomBytes(32).toString("hex");
+      const hashedPassword = await bcrypt.hash(randomPassword, 10);
+      const firstName = payload.given_name?.trim() || email.split("@")[0] || "Student";
+      const lastName = payload.family_name?.trim() || "UIT";
+
+      const createdUser = await userRepository.create({
+        userData: {
+          email,
+          first_name: firstName,
+          last_name: lastName,
+          role: "Student",
+          password: hashedPassword,
+          avatar: payload.picture ?? null,
+          is_active: true,
+          is_verified: true,
+        },
+      });
+
+      try {
+        await studentRepository.create({
+          studentData: {
+            user_id: createdUser.user_id,
+            open_for_opportunities: true,
+          },
+        });
+      } catch (err: unknown) {
+        try {
+          await userRepository.hardDelete(createdUser.user_id);
+        } catch (rollbackErr: unknown) {
+          logger.error("Failed to rollback user after Google student profile creation error", {
+            userId: createdUser.user_id,
+            error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          });
+        }
+        throw err;
+      }
+
+      try {
+        await NotificationService.create({
+          data: {
+            title: "Welcome to SEJobs!",
+            content:
+              "Welcome to SEJobs! Your UIT student account has been created via Google Workspace.",
+            type: NotificationType.UserCreated,
+            status: "sent",
+            receiver_id: createdUser.user_id,
+            sender_id: 1,
+          },
+        });
+      } catch (notifErr: unknown) {
+        logger.warn("Failed to create welcome notification for Google sign-in", {
+          userId: createdUser.user_id,
+          error: notifErr instanceof Error ? notifErr.message : String(notifErr),
+        });
+      }
+
+      targetUser = createdUser;
+    }
+
+    const token = generateToken({
+      userId: targetUser.user_id,
+      email: targetUser.email,
+      role: targetUser.role,
+    });
+
+    return {
+      user: targetUser,
       token,
     };
   }

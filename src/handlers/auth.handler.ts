@@ -2,17 +2,14 @@ import _ from "lodash";
 import validate from "@/utils/validate";
 import { Request, Response } from "express-serve-static-core";
 import { loginSchema } from "@/dtos/user/Login.dto";
+import { googleLoginSchema } from "@/dtos/user/GoogleLogin.dto";
 import UsersService from "@/services/users.service";
 import { registerSchema } from "@/dtos/user/Register.dto";
 import { generateRefreshToken, verifyToken, generateToken } from "@/utils/jwt.util";
 import { forgotPasswordSchema, resetPasswordSchema, changePasswordSchema } from "@/dtos/user/Password.dto";
 import { MessageUtil } from "@/utils/MessageUtil";
 
-export async function login(req: Request, res: Response) {
-  const loginData = validate.schema_validate(loginSchema, req.body);
-
-  const { user, token } = await UsersService.login({ loginData });
-
+function setAuthCookies(res: Response, user: { user_id: number; email: string; role: string }, token: string): void {
   const refreshToken = generateRefreshToken({ userId: user.user_id, email: user.email, role: user.role });
 
   res.cookie("access_token", token, {
@@ -30,6 +27,27 @@ export async function login(req: Request, res: Response) {
     maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days
     path: "/",
   });
+}
+
+export async function login(req: Request, res: Response) {
+  const loginData = validate.schema_validate(loginSchema, req.body);
+
+  const { user, token } = await UsersService.login({ loginData });
+  setAuthCookies(res, user, token);
+
+  const fullUser = await UsersService.findOne({ userId: user.user_id });
+  return res.status(200).json({
+    success: true,
+    data: { user: fullUser },
+  });
+}
+
+export async function googleLogin(req: Request, res: Response) {
+  const { credential } = validate.schema_validate(googleLoginSchema, req.body);
+
+  const { user, token } = await UsersService.loginWithGoogle({ credential });
+  setAuthCookies(res, user, token);
+
   const fullUser = await UsersService.findOne({ userId: user.user_id });
   return res.status(200).json({
     success: true,

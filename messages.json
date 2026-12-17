@@ -111,5 +111,9 @@
   "JOB_NOT_OPEN_FOR_INVITATION": "Cannot invite candidates to a job that is not approved or has expired",
   "INVALID_SPREADSHEET_FILE": "Unable to parse the uploaded file. Please upload a valid .xlsx or .csv file",
   "IMPORT_ROW_LIMIT_EXCEEDED": "Uploaded file exceeds the maximum limit of 500 rows per import",
-  "TOPCV_SERVICE_UNAVAILABLE": "TopCV service is temporarily unavailable"
+  "TOPCV_SERVICE_UNAVAILABLE": "TopCV service is temporarily unavailable",
+  "GOOGLE_AUTH_NOT_CONFIGURED": "Google authentication is not configured",
+  "INVALID_GOOGLE_TOKEN": "Invalid or expired Google credential",
+  "GOOGLE_EMAIL_NOT_VERIFIED": "Google account email is not verified",
+  "GOOGLE_DOMAIN_NOT_ALLOWED": "Only @gm.uit.edu.vn Google Workspace accounts are allowed"
 }
