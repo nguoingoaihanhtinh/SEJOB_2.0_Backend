@@ -80,6 +80,21 @@ const ApplicationRepository = {
     if (error) throw error;
   },
 
+  /** id + status of the given applications that belong to the company (others are simply not returned). */
+  async findStatusesForCompany(
+    applicationIds: number[],
+    companyId: number,
+  ): Promise<{ id: number; status: string | null }[]> {
+    if (applicationIds.length === 0) return [];
+    const { data, error } = await supabase
+      .from("applications")
+      .select("id, status")
+      .in("id", applicationIds)
+      .eq("company_id", companyId);
+    if (error) throw error;
+    return (data ?? []) as { id: number; status: string | null }[];
+  },
+
   async findApplicantUserIdsByJobId(jobId: number): Promise<Set<number>> {
     const PAGE_SIZE = 1000;
     const MAX_ROWS = 50_000;

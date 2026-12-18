@@ -10,6 +10,7 @@ import {
   adminListApplications,
   getApplicationByJobId,
   scoreApplication,
+  companyBulkUpdateApplications,
 } from "@/handlers/applications.handler";
 import { authenticate } from "@/middlewares/auth.middleware";
 import { authorizeRoles } from "@/middlewares/authorizeRoles";
@@ -18,6 +19,7 @@ const router = Router();
 
 router.get("/admin/list", authenticate, authorizeRoles("Admin"), adminListApplications);
 router.get("/company/list", authenticate, authorizeRoles("Employer"), companyListApplications);
+router.patch("/company/bulk-status", authenticate, authorizeRoles("Employer"), companyBulkUpdateApplications);
 router.get("/company/:id", authenticate, authorizeRoles("Employer"), companyGetApplication);
 router.put("/company/:id", authenticate, authorizeRoles("Employer"), companyUpdateApplication);
 // router.put("/company/:id/status", authenticate, updateApplicationStatus);

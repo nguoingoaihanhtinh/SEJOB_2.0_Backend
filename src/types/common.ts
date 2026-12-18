@@ -31,6 +31,10 @@ export type StudentUpdate = Database["public"]["Tables"]["student"]["Update"];
 export interface StudentQueryAllParams extends QueryParams {
   student_ids?: number[];
   user_ids?: number[];
+  /** Only students who opted in to being found by employers (student.open_for_opportunities = true). */
+  open_for_opportunities_only?: boolean;
+  /** Only students whose user account is active (users.is_active = true). */
+  active_users_only?: boolean;
 }
 
 export interface StudentQueryParams extends QueryParams {

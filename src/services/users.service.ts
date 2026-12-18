@@ -1,15 +1,6 @@
 import _ from "lodash";
-import crypto from "crypto";
 import * as bcrypt from "bcrypt";
-import { OAuth2Client, TokenPayload } from "google-auth-library";
-import {
-  BadRequestError,
-  ForbiddenError,
-  InternalServerError,
-  NotFoundError,
-  UnauthorizedError,
-} from "@/utils/errors";
-import logger from "@/utils/logger";
+import { BadRequestError, NotFoundError } from "@/utils/errors";
 import userRepository from "@/repositories/user.repository";
 import { CreateUserDto } from "@/dtos/user/CreateUser.dto";
 import { UpdateUserDto } from "@/dtos/user/UpdateUser.dto";
@@ -29,6 +20,10 @@ import projectsRepository from "@/repositories/projects.repository";
 import NotificationService from "@/services/notifications.service";
 import { supabase } from "@/config/supabase";
 import { MessageUtil } from "@/utils/MessageUtil";
+import { randomBytes } from "crypto";
+import { isMissingSchemaError } from "@/utils/db-errors";
+import logger from "@/utils/logger";
+import { SchoolAccount, assertSchoolAccount, verifyGoogleCredential } from "@/utils/google-auth";
 export class UserService {
   async login(input: { loginData: LoginDto }) {
     const { loginData } = input;
@@ -66,123 +61,109 @@ export class UserService {
   }
 
   /**
-   * Verify a Google Workspace ID token and sign in (or auto-provision) a UIT Student account.
+   * One-click school login (POST /api/auth/google). The credential is a Google ID token from
+   * Google Identity Services. Only verified @<school domain> Workspace accounts are accepted.
+   * A first sign-in creates a Student account (not visible to employers until the student opts in).
    */
   async loginWithGoogle(input: { credential: string }) {
-    const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
-    if (!clientId) {
-      throw new InternalServerError({ message: MessageUtil.get("GOOGLE_AUTH_NOT_CONFIGURED") });
-    }
+    const payload = await verifyGoogleCredential(input.credential);
+    const account = assertSchoolAccount(payload);
 
-    const allowedDomain = (process.env.GOOGLE_ALLOWED_DOMAIN || "@gm.uit.edu.vn").trim().toLowerCase();
-    const oauthClient = new OAuth2Client(clientId);
-
-    let payload: TokenPayload | undefined;
-    try {
-      const ticket = await oauthClient.verifyIdToken({
-        idToken: input.credential,
-        audience: clientId,
-      });
-      payload = ticket.getPayload();
-    } catch {
-      throw new UnauthorizedError({ message: MessageUtil.get("INVALID_GOOGLE_TOKEN") });
-    }
-
-    if (!payload?.email) {
-      throw new UnauthorizedError({ message: MessageUtil.get("INVALID_GOOGLE_TOKEN") });
-    }
-
-    if (!payload.email_verified) {
-      throw new ForbiddenError({ message: MessageUtil.get("GOOGLE_EMAIL_NOT_VERIFIED") });
-    }
-
-    const email = payload.email.trim().toLowerCase();
-    if (!email.endsWith(allowedDomain)) {
-      throw new ForbiddenError({ message: MessageUtil.get("GOOGLE_DOMAIN_NOT_ALLOWED") });
-    }
-
-    const existingUser = await userRepository.findOne({
-      email,
+    let user = await userRepository.findOne({
+      email: account.email,
       fields: userRepository.fields + ", is_active",
     });
 
-    let targetUser: { user_id: number; email: string; role: User["role"] };
+    if (!user) {
+      user = await this.provisionGoogleStudent(account);
+    }
 
-    if (existingUser) {
-      if (existingUser.is_active === false) {
-        throw new ForbiddenError({ message: MessageUtil.get("ACCOUNT_IS_DEACTIVATED") });
-      }
-      targetUser = existingUser;
-    } else {
-      const randomPassword = crypto.randomBytes(32).toString("hex");
-      const hashedPassword = await bcrypt.hash(randomPassword, 10);
-      const firstName = payload.given_name?.trim() || email.split("@")[0] || "Student";
-      const lastName = payload.family_name?.trim() || "UIT";
+    if (user.is_active === false) {
+      throw new BadRequestError({ message: MessageUtil.get("ACCOUNT_IS_DEACTIVATED") });
+    }
 
-      const createdUser = await userRepository.create({
+    const token = generateToken({ userId: user.user_id, email: user.email, role: user.role });
+    return { user, token };
+  }
+
+  private async provisionGoogleStudent(account: SchoolAccount) {
+    // The account signs in with Google; this random password only satisfies the NOT NULL column.
+    const unusablePassword = await bcrypt.hash(randomBytes(32).toString("hex"), 10);
+
+    let createdUser: User;
+    try {
+      createdUser = (await userRepository.create({
         userData: {
-          email,
-          first_name: firstName,
-          last_name: lastName,
+          email: account.email,
+          first_name: account.firstName,
+          last_name: account.lastName,
+          avatar: account.avatar,
           role: "Student",
-          password: hashedPassword,
-          avatar: payload.picture ?? null,
+          password: unusablePassword,
           is_active: true,
           is_verified: true,
         },
+      })) as unknown as User;
+    } catch (error) {
+      // Two first sign-ins at the same time: the other request created the account.
+      const existing = await userRepository.findOne({
+        email: account.email,
+        fields: userRepository.fields + ", is_active",
       });
-
-      try {
-        await studentRepository.create({
-          studentData: {
-            user_id: createdUser.user_id,
-            open_for_opportunities: true,
-          },
-        });
-      } catch (err: unknown) {
-        try {
-          await userRepository.hardDelete(createdUser.user_id);
-        } catch (rollbackErr: unknown) {
-          logger.error("Failed to rollback user after Google student profile creation error", {
-            userId: createdUser.user_id,
-            error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
-          });
-        }
-        throw err;
-      }
-
-      try {
-        await NotificationService.create({
-          data: {
-            title: "Welcome to SEJobs!",
-            content:
-              "Welcome to SEJobs! Your UIT student account has been created via Google Workspace.",
-            type: NotificationType.UserCreated,
-            status: "sent",
-            receiver_id: createdUser.user_id,
-            sender_id: 1,
-          },
-        });
-      } catch (notifErr: unknown) {
-        logger.warn("Failed to create welcome notification for Google sign-in", {
-          userId: createdUser.user_id,
-          error: notifErr instanceof Error ? notifErr.message : String(notifErr),
-        });
-      }
-
-      targetUser = createdUser;
+      if (existing) return existing;
+      throw error;
     }
 
-    const token = generateToken({
-      userId: targetUser.user_id,
-      email: targetUser.email,
-      role: targetUser.role,
-    });
+    try {
+      await studentRepository.create({
+        studentData: {
+          user_id: createdUser.user_id,
+          // Not shown to employers until the student turns this on in their profile.
+          open_for_opportunities: false,
+        },
+      });
+    } catch (error) {
+      await userRepository.hardDelete(createdUser.user_id).catch(() => undefined);
+      throw error;
+    }
 
-    return {
-      user: targetUser,
-      token,
-    };
+    try {
+      await NotificationService.create({
+        data: {
+          title: "Welcome to SEJobs!",
+          content:
+            "Welcome to SEJobs! 🎉 Your account has been created with your school Google account. Complete your profile and start exploring job opportunities that match your skills.",
+          type: NotificationType.UserCreated,
+          status: "sent",
+          receiver_id: createdUser.user_id,
+          sender_id: 1,
+        },
+      });
+    } catch {
+      // A missing welcome notification must not block the sign-in.
+    }
+
+    return { ...createdUser, is_active: true };
+  }
+
+  /**
+   * The current user as returned by /api/auth/login, /api/auth/google and /api/auth/me,
+   * including must_change_password (true while the account still uses a temporary password).
+   */
+  async findMe(input: { userId: number }) {
+    const user = await this.findOne({ userId: input.userId });
+
+    let mustChangePassword = false;
+    try {
+      const flags = await userRepository.findOne({ user_id: input.userId, fields: "user_id, must_change_password" });
+      mustChangePassword = Boolean((flags as { must_change_password?: boolean } | null)?.must_change_password);
+    } catch (error) {
+      // Before migration 010 the column does not exist: keep sign-in working.
+      if (!isMissingSchemaError(error)) throw error;
+      logger.warn("users.must_change_password is missing; run migration 010_add_must_change_password_to_users.sql");
+    }
+
+    return { ...user, must_change_password: mustChangePassword };
   }
 
   async register(input: { registerData: RegisterDto }) {
@@ -634,6 +615,14 @@ export class UserService {
         updated_at: new Date().toISOString(),
       } as any,
     });
+
+    // The temporary password (e.g. from the student import) is gone now. Separate update so a password
+    // change still works before migration 010 adds the column.
+    const { error: flagError } = await supabase
+      .from("users")
+      .update({ must_change_password: false })
+      .eq("user_id", targetUserId);
+    if (flagError && !isMissingSchemaError(flagError)) throw flagError;
 
     return { success: true };
   }
