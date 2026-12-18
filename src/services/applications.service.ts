@@ -134,21 +134,9 @@ export const ApplicationService = {
         statusDetailsData.offered_salary = payload.offered_salary;
       }
 
-      try {
-        const existingStatusDetails = await ApplicationStatusDetailsRepository.getLatestByApplicationId(id);
-        
-        if (existingStatusDetails) {
-          await ApplicationStatusDetailsRepository.update(existingStatusDetails.id, statusDetailsData);
-        } else {
-          await ApplicationStatusDetailsRepository.create(statusDetailsData);
-        }
-      } catch (error: any) {
-        if (error.code === 'PGRST116') {
-          await ApplicationStatusDetailsRepository.create(statusDetailsData);
-        } else {
-          throw error;
-        }
-      }
+      // Append-only history: one row per status change (readers take the newest row for current details).
+      // Analytics use these rows for time-to-hire and the cumulative funnel.
+      await ApplicationStatusDetailsRepository.create(statusDetailsData);
     }
 
     const application = await ApplicationRepository.findOne({ id });

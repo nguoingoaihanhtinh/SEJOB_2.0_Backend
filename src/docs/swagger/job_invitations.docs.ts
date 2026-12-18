@@ -103,6 +103,10 @@
  *         description: Job or student profile not found
  *       409:
  *         description: Active invitation already exists for this candidate and job
+ *       429:
+ *         description: >
+ *           The company already sent MAX_DAILY_INVITATIONS_PER_COMPANY invitations (default 30) in the last 24 hours
+ *           (cancelled invitations count too)
  *
  * /api/invitations/company:
  *   get:

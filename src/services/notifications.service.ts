@@ -7,6 +7,7 @@ import { MessageUtil } from "@/utils/MessageUtil";
 import { getIO } from "@/websockets/chat.socket";
 import { EmailService } from "./email.service";
 import userRepository from "@/repositories/user.repository";
+import { buildNotificationActionUrl } from "@/utils/notification-links";
 
 export class NotificationService {
   async findAll(input: NotificationQueryAll) {
@@ -50,17 +51,8 @@ export class NotificationService {
         });
 
         if (user && user.email) {
-          // Determine action URL based on type
-          let actionUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-          if (notification.type === NotificationType.NewChatMessage) {
-             actionUrl += "/chat";
-          } else if (notification.type === NotificationType.NewApplication || notification.type === NotificationType.ApplicationStatusUpdated) {
-             actionUrl += "/manage/applications";
-          } else if (notification.type === NotificationType.JobInvitationReceived) {
-             actionUrl += "/invitations";
-          } else if (notification.type === NotificationType.JobInvitationResponded) {
-             actionUrl += "/manage/invitations";
-          }
+          // Link to the FE page for this notification (see utils/notification-links.ts).
+          const actionUrl = buildNotificationActionUrl(notification.type, notification.data ?? data.data);
 
           EmailService.sendNotificationEmail({
             email: user.email,

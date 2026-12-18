@@ -397,6 +397,8 @@ class StudentImportService {
             password: hashedPassword,
             is_active: true,
             is_verified: true,
+            // The temporary password must be changed at the first sign-in.
+            must_change_password: true,
           },
         });
         createdUserId = createdUser.user_id;
@@ -407,7 +409,8 @@ class StudentImportService {
             phone_number: validRow.phone_number ?? null,
             location: validRow.location ?? null,
             skills: parseSkillsList(validRow.skills),
-            open_for_opportunities: true,
+            // Imported students have not consented to being found by employers; they opt in themselves.
+            open_for_opportunities: false,
           },
         });
 

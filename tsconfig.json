@@ -48,5 +48,7 @@
     "noUncheckedSideEffectImports": true,
     "moduleDetection": "force",
     "skipLibCheck": true
-  }
+  },
+  // Unit tests are compiled by ts-jest, not shipped in dist
+  "exclude": ["node_modules", "dist", "src/__tests__"]
 }

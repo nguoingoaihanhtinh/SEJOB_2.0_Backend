@@ -1,4 +1,5 @@
 import { supabase } from "@/config/supabase";
+import { StatusHistoryRow } from "@/services/stats/recruitment-metrics";
 
 export interface CompanySummaryRow {
   id: number;
@@ -109,6 +110,25 @@ class CompanyStatsRepository {
       }
       return query;
     });
+  }
+
+  /** Status change history (application_status_details rows) of the given applications. */
+  async findStatusHistory(applicationIds: number[]): Promise<StatusHistoryRow[]> {
+    const rows: StatusHistoryRow[] = [];
+    const CHUNK = 200;
+    for (let i = 0; i < applicationIds.length; i += CHUNK) {
+      const chunk = applicationIds.slice(i, i + CHUNK);
+      const batch = await this.fetchAllPages<StatusHistoryRow>((from, to) =>
+        supabase
+          .from("application_status_details")
+          .select("application_id, status, created_at")
+          .in("application_id", chunk)
+          .order("id", { ascending: true })
+          .range(from, to),
+      );
+      rows.push(...batch);
+    }
+    return rows;
   }
 
   async findInvitationsByCompany(

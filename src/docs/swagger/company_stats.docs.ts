@@ -51,7 +51,12 @@
  *         description: Timeline aggregation bucket size
  *     responses:
  *       200:
- *         description: Advanced recruitment statistics including overview, funnel, invitations, timeline, and job performance
+ *         description: >
+ *           Advanced recruitment statistics. overview (incl. viewsCount, viewToApplyRate, averageTimeToHireHours from
+ *           the status history, growth.viewsPercent); funnel = cumulative stages (applications that ever reached each
+ *           stage, with conversionFromPrevious); statusBreakdown = applications currently in each status;
+ *           invitations; timeline buckets {period, views, applications, hired, invitations} (only periods with data);
+ *           jobPerformance (incl. viewsCount, viewToApplyRate).
  *       400:
  *         description: Invalid company ID or query parameters
  *       401:

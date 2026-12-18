@@ -12,6 +12,7 @@ import convert from "@/utils/convert";
 import { TOPCV_ID_TO_MY_PROVINCE_ID } from "@/utils/cityMapper";
 import { getTopCVTotal, getTopCVwithOffset } from "./topcv.handler";
 import { verifyToken } from "@/utils/jwt.util";
+import jobViewsService from "@/services/job_views.service";
 import { MessageUtil } from "@/utils/MessageUtil";
 import { ESJob } from "@/db/elasticsearch/elasticsearch";
 
@@ -324,4 +325,42 @@ export async function suggestJobs(req: Request, res: Response) {
   const suggestions = await ESJob.suggest(prefix, size);
 
   return res.status(200).json({ success: true, data: suggestions });
+}
+// Optional sign-in: an expired or invalid cookie just means an anonymous view.
+function tryReadUser(req: Request): { userId?: number | undefined; role?: string | undefined } {
+  const header = req.headers.authorization;
+  const token = header?.startsWith("Bearer ") ? header.split(" ")[1] : req.cookies?.access_token;
+  if (!token) return {};
+  try {
+    const decoded = verifyToken(token) as { userId?: number; role?: string };
+    return { userId: decoded.userId, role: decoded.role };
+  } catch {
+    return {};
+  }
+}
+
+// First hop of X-Forwarded-For when behind a proxy, else the socket address. Only used (hashed) to de-duplicate views.
+function clientIp(req: Request): string | undefined {
+  const forwarded = req.headers["x-forwarded-for"];
+  const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+  return first || req.ip || undefined;
+}
+
+// POST /api/jobs/:id/views — counts one view of a job page (de-duplicated per viewer for 30 minutes).
+export async function recordJobView(req: Request, res: Response) {
+  const jobId = Number(req.params.id);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
+    throw new BadRequestError({ message: MessageUtil.get("INVALID_JOB_ID") });
+  }
+
+  const { userId, role } = tryReadUser(req);
+  const result = await jobViewsService.recordView({
+    jobId,
+    userId,
+    role,
+    ip: clientIp(req),
+    sessionKey: req.body?.session_key,
+  });
+
+  return res.status(200).json({ success: true, data: { counted: result === "counted" } });
 }

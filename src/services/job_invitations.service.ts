@@ -6,9 +6,18 @@ import jobInvitationsRepository from "@/repositories/job_invitations.repository"
 import { StudentRepository } from "@/repositories/student.repository";
 import { NotificationService } from "@/services/notifications.service";
 import { InvitationStatus, JobInvitation, NotificationType } from "@/types/common";
-import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from "@/utils/errors";
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, TooManyRequestsError } from "@/utils/errors";
 import logger from "@/utils/logger";
 import { MessageUtil } from "@/utils/MessageUtil";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_DAILY_INVITATION_LIMIT = 30;
+
+/** MAX_DAILY_INVITATIONS_PER_COMPANY from env (positive integer), else the default. */
+export function getDailyInvitationLimit(raw: string | undefined = process.env.MAX_DAILY_INVITATIONS_PER_COMPANY): number {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : DEFAULT_DAILY_INVITATION_LIMIT;
+}
 
 function ensureJobOpenForInvitation(status: string | null | undefined, jobDeadline: string | null | undefined): void {
   if (status !== "Approved") {
@@ -66,6 +75,18 @@ class JobInvitationsService {
     });
     if (existingApplication) {
       throw new BadRequestError({ message: MessageUtil.get("STUDENT_ALREADY_APPLIED") });
+    }
+
+    // Anti-spam: at most MAX_DAILY_INVITATIONS_PER_COMPANY invitations per company in any 24 hours.
+    const dailyLimit = getDailyInvitationLimit();
+    const sentLast24h = await jobInvitationsRepository.countCreatedByCompanySince(
+      company.id,
+      new Date(Date.now() - DAY_MS).toISOString(),
+    );
+    if (sentLast24h >= dailyLimit) {
+      throw new TooManyRequestsError({
+        message: MessageUtil.get("DAILY_INVITATION_LIMIT_REACHED", String(dailyLimit)),
+      });
     }
 
     const existingInvitation = await jobInvitationsRepository.findActiveByJobAndStudent(

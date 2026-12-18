@@ -986,6 +986,48 @@ export type Database = {
           },
         ];
       };
+      job_views: {
+        Row: {
+          created_at: string;
+          id: number;
+          ip_hash: string | null;
+          job_id: number;
+          session_key: string | null;
+          viewer_user_id: number | null;
+        };
+        Insert: {
+          created_at?: string;
+          id?: number;
+          ip_hash?: string | null;
+          job_id: number;
+          session_key?: string | null;
+          viewer_user_id?: number | null;
+        };
+        Update: {
+          created_at?: string;
+          id?: number;
+          ip_hash?: string | null;
+          job_id?: number;
+          session_key?: string | null;
+          viewer_user_id?: number | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "job_views_job_id_fkey";
+            columns: ["job_id"];
+            isOneToOne: false;
+            referencedRelation: "jobs";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "job_views_viewer_user_id_fkey";
+            columns: ["viewer_user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["user_id"];
+          },
+        ];
+      };
       jobs: {
         Row: {
           apply_guide: string | null;
@@ -1623,6 +1665,7 @@ export type Database = {
           is_active: boolean;
           is_verified: boolean | null;
           last_name: string;
+          must_change_password: boolean;
           password: string;
           reset_token: string | null;
           reset_token_expires: string | null;
@@ -1638,6 +1681,7 @@ export type Database = {
           is_active?: boolean;
           is_verified?: boolean | null;
           last_name: string;
+          must_change_password?: boolean;
           password: string;
           reset_token?: string | null;
           reset_token_expires?: string | null;
@@ -1653,6 +1697,7 @@ export type Database = {
           is_active?: boolean;
           is_verified?: boolean | null;
           last_name?: string;
+          must_change_password?: boolean;
           password?: string;
           reset_token?: string | null;
           reset_token_expires?: string | null;

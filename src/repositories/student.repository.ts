@@ -34,6 +34,16 @@ export class StudentRepository {
     if (user_ids.length) {
       dbQuery = dbQuery.in("user_id", user_ids);
     }
+
+    // Privacy filters applied in the DB query, so students who did not opt in never leave the database.
+    if (_.get(input, "open_for_opportunities_only")) {
+      dbQuery = dbQuery.eq("open_for_opportunities", true);
+    }
+    if (_.get(input, "active_users_only")) {
+      // users is joined with !inner above, so this filters the student rows too.
+      dbQuery = dbQuery.eq("users.is_active", true);
+    }
+
     const executeQuery = hasPagination ? dbQuery.range((page - 1) * limit, page * limit - 1) : dbQuery;
 
     const { data, error, count } = await executeQuery;

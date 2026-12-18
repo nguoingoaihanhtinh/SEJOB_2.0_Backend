@@ -3,7 +3,7 @@ import { StudentRepository } from "@/repositories/student.repository";
 import ApplicationRepository from "@/repositories/application.repository";
 import companyRepository from "@/repositories/company.repository";
 import jobInvitationsRepository from "@/repositories/job_invitations.repository";
-import { InvitationStatus } from "@/types/common";
+import { InvitationStatus, StudentQueryAllParams } from "@/types/common";
 import SimilarityService from "./similarity.service";
 import FeatureExtractionService from "./feature-extraction.service";
 import { ForbiddenError, NotFoundError } from "@/utils/errors";
@@ -99,8 +99,9 @@ export class RecommendationService {
   /**
    * Helper: get students list with cache
    */
-  private async getStudentsWithCache(params: any): Promise<any[]> {
-    const key = `students.findAll:${JSON.stringify(params)}`;
+  private async getStudentsWithCache(params: StudentQueryAllParams): Promise<any[]> {
+    // v2: entries written before the privacy filters existed must not be reused.
+    const key = `students.findAll.v2:${JSON.stringify(params)}`;
     const cached = simpleCache.get<any[]>(key);
     if (cached) {
       return cached;
@@ -299,14 +300,23 @@ export class RecommendationService {
     const jobVector = await this.featureService.extractJobFeatures(job);
 
     // 3. Load all students, invitation statuses, and applicant user IDs for this job
-    const [students, invitedMap, applicantUserIds] = await Promise.all([
+    const [candidateStudents, invitedMap, applicantUserIds] = await Promise.all([
+      // Only students who opted in and whose account is active. These flags are part of the cache key,
+      // so an older unfiltered cache entry is never reused here.
       this.getStudentsWithCache({
         limit: 500,
         page: 1,
+        open_for_opportunities_only: true,
+        active_users_only: true,
       }),
       jobInvitationsRepository.findInvitedMapByJob(jobId),
       ApplicationRepository.findApplicantUserIdsByJobId(jobId),
     ]);
+
+    // Defense in depth: the query already filters these, but never return a student who did not opt in.
+    const students = candidateStudents.filter(
+      (s) => s.open_for_opportunities === true && s.users?.is_active !== false,
+    );
 
     if (students.length === 0) {
       return [];
