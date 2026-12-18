@@ -44,6 +44,26 @@ export class StudentRepository {
       dbQuery = dbQuery.eq("users.is_active", true);
     }
 
+    // Admin list filters. `keyword` must already be sanitised (normalizeSearchKeyword).
+    if (keyword) {
+      const pattern = `%${keyword}%`;
+      dbQuery = dbQuery.or(`first_name.ilike.${pattern},last_name.ilike.${pattern},email.ilike.${pattern}`, {
+        referencedTable: "users",
+      });
+    }
+    const isActive = _.get(input, "is_active");
+    if (typeof isActive === "boolean") {
+      dbQuery = dbQuery.eq("users.is_active", isActive);
+    }
+    const opportunity = _.get(input, "opportunity");
+    if (opportunity === "on") {
+      dbQuery = dbQuery.eq("open_for_opportunities", true);
+    } else if (opportunity === "off") {
+      dbQuery = dbQuery.or("open_for_opportunities.is.null,open_for_opportunities.eq.false");
+    }
+
+    dbQuery = dbQuery.order("created_at", { ascending: false });
+
     const executeQuery = hasPagination ? dbQuery.range((page - 1) * limit, page * limit - 1) : dbQuery;
 
     const { data, error, count } = await executeQuery;

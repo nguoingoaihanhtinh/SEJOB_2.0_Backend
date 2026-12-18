@@ -35,6 +35,12 @@ export interface StudentQueryAllParams extends QueryParams {
   open_for_opportunities_only?: boolean;
   /** Only students whose user account is active (users.is_active = true). */
   active_users_only?: boolean;
+  /** Admin list: matches first name, last name or email (already sanitised). */
+  keyword?: string;
+  /** Admin list: filter on users.is_active. */
+  is_active?: boolean;
+  /** Admin list: "on" = opted in, "off" = not opted in (false or never set). */
+  opportunity?: "on" | "off";
 }
 
 export interface StudentQueryParams extends QueryParams {
