@@ -8,6 +8,44 @@ export type Database = {
   };
   public: {
     Tables: {
+      application_notes: {
+        Row: {
+          application_id: number;
+          author_user_id: number | null;
+          company_id: number;
+          content: string;
+          created_at: string;
+          id: number;
+          updated_at: string;
+        };
+        Insert: {
+          application_id: number;
+          author_user_id?: number | null;
+          company_id: number;
+          content: string;
+          created_at?: string;
+          id?: number;
+          updated_at?: string;
+        };
+        Update: {
+          application_id?: number;
+          author_user_id?: number | null;
+          company_id?: number;
+          content?: string;
+          created_at?: string;
+          id?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "application_notes_application_id_fkey";
+            columns: ["application_id"];
+            isOneToOne: false;
+            referencedRelation: "applications";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       application_status_details: {
         Row: {
           application_id: number | null;
@@ -72,6 +110,7 @@ export type Database = {
           reviewed_at: string | null;
           status: Database["public"]["Enums"]["applicationstatus"];
           submitted_at: string;
+          tags: string[];
           updated_at: string;
           user_id: number;
         };
@@ -97,6 +136,7 @@ export type Database = {
           reviewed_at?: string | null;
           status?: Database["public"]["Enums"]["applicationstatus"];
           submitted_at?: string;
+          tags?: string[];
           updated_at?: string;
           user_id: number;
         };
@@ -122,6 +162,7 @@ export type Database = {
           reviewed_at?: string | null;
           status?: Database["public"]["Enums"]["applicationstatus"];
           submitted_at?: string;
+          tags?: string[];
           updated_at?: string;
           user_id?: number;
         };

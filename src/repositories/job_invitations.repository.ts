@@ -117,6 +117,18 @@ class JobInvitationsRepository {
     return (data as JobInvitation | null) ?? null;
   }
 
+  /** True if the company ever invited this student (any status). */
+  async existsForStudentAndCompany(studentUserId: number, companyId: number): Promise<boolean> {
+    const { data, error } = await supabase
+      .from("job_invitations")
+      .select("id")
+      .eq("student_user_id", studentUserId)
+      .eq("company_id", companyId)
+      .limit(1);
+    if (error) throw error;
+    return (data?.length ?? 0) > 0;
+  }
+
   /**
    * Invitations a company created since `sinceIso`, whatever their status now
    * (cancelled ones count too, so invite-then-cancel cannot get around the daily limit).
