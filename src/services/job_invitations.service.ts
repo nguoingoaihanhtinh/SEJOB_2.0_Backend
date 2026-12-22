@@ -1,14 +1,17 @@
+import { supabase } from "@/config/supabase";
 import { CreateInvitationDTO, QueryInvitationDTO } from "@/dtos/invitation/Invitation.dto";
 import ApplicationRepository from "@/repositories/application.repository";
 import companyRepository, { CompanySummary } from "@/repositories/company.repository";
 import { JobRepository } from "@/repositories/job.repository";
-import jobInvitationsRepository from "@/repositories/job_invitations.repository";
+import jobInvitationsRepository, { JobInvitationWithRelations } from "@/repositories/job_invitations.repository";
 import { StudentRepository } from "@/repositories/student.repository";
+import { MediaService } from "@/services/media.service";
 import { NotificationService } from "@/services/notifications.service";
-import { InvitationStatus, JobInvitation, NotificationType } from "@/types/common";
+import { Application, InvitationStatus, JobInvitation, NotificationType } from "@/types/common";
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError, TooManyRequestsError } from "@/utils/errors";
 import logger from "@/utils/logger";
 import { MessageUtil } from "@/utils/MessageUtil";
+import path from "path";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DAILY_INVITATION_LIMIT = 30;
@@ -158,6 +161,61 @@ class JobInvitationsService {
     });
   }
 
+  private async createApplicationFromInvitation(
+    invitation: JobInvitationWithRelations,
+    studentUserId: number,
+    studentName: string,
+  ): Promise<Application | null> {
+    const existing = await ApplicationRepository.findOne({
+      user_id: studentUserId,
+      job_id: invitation.job_id,
+    });
+    if (existing) {
+      return existing;
+    }
+
+    const student = await this.studentRepo.findOne({ user_id: studentUserId });
+    let resumeUrl = "";
+
+    if (student?.id) {
+      try {
+        const { data: cv, error } = await supabase
+          .from("cv")
+          .select("filepath")
+          .eq("studentid", student.id)
+          .maybeSingle();
+
+        if (error) {
+          throw error;
+        }
+
+        const oldFilename = path.basename(cv?.filepath ?? "");
+        if (oldFilename) {
+          const { url } = await MediaService.clone(oldFilename);
+          resumeUrl = url;
+        }
+      } catch (error: unknown) {
+        logger.warn("Failed to attach student CV when accepting job invitation", {
+          invitationId: invitation.id,
+          studentUserId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+
+    return await ApplicationRepository.create({
+      user_id: studentUserId,
+      job_id: invitation.job_id,
+      company_id: invitation.company_id,
+      full_name: studentName,
+      email: invitation.student?.email ?? "",
+      phone: student?.phone_number ?? "",
+      resume_url: resumeUrl,
+      status: "Applied",
+      additional_information: `Accepted job invitation (#${invitation.id}).`,
+    });
+  }
+
   /**
    * Allow a student to accept or decline a pending invitation.
    */
@@ -202,6 +260,27 @@ class JobInvitationsService {
     const jobTitle = invitation.jobs?.title || `Job #${invitation.job_id}`;
     const actionLabel = status === InvitationStatus.Accepted ? "accepted" : "declined";
 
+    let createdApplication: Application | null = null;
+    if (status === InvitationStatus.Accepted) {
+      try {
+        createdApplication = await this.createApplicationFromInvitation(invitation, studentUserId, studentName);
+      } catch (error: unknown) {
+        try {
+          await jobInvitationsRepository.update(invitationId, {
+            status: InvitationStatus.Pending,
+            responded_at: null,
+            updated_at: new Date().toISOString(),
+          });
+        } catch (rollbackError: unknown) {
+          logger.error("Failed to rollback job invitation status after application creation error", {
+            invitationId,
+            error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+          });
+        }
+        throw error;
+      }
+    }
+
     try {
       await this.notificationService.create({
         data: {
@@ -215,6 +294,7 @@ class JobInvitationsService {
             invitation_id: invitation.id,
             job_id: invitation.job_id,
             status,
+            ...(createdApplication?.id ? { application_id: createdApplication.id } : {}),
           },
         },
       });
