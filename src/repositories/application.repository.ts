@@ -80,6 +80,42 @@ const ApplicationRepository = {
     if (error) throw error;
   },
 
+  /** True if the user has applied to any job of the company. */
+  async existsForUserAndCompany(userId: number, companyId: number): Promise<boolean> {
+    const { data, error } = await supabase
+      .from("applications")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("company_id", companyId)
+      .limit(1);
+    if (error) throw error;
+    return (data?.length ?? 0) > 0;
+  },
+
+  /**
+   * Ids of the company's applications matching a keyword (applicant name, email or phone) and/or a tag.
+   * Used to pre-filter the search_application RPC through q_ids.
+   */
+  async findIdsForCompany(input: {
+    companyId: number;
+    keyword?: string | undefined;
+    tag?: string | undefined;
+    jobId?: number | null | undefined;
+    max?: number;
+  }): Promise<number[]> {
+    let query = supabase.from("applications").select("id").eq("company_id", input.companyId);
+    if (input.jobId) query = query.eq("job_id", input.jobId);
+    if (input.keyword) {
+      const pattern = `%${input.keyword}%`;
+      query = query.or(`full_name.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`);
+    }
+    if (input.tag) query = query.contains("tags", [input.tag]);
+
+    const { data, error } = await query.order("id", { ascending: false }).limit(input.max ?? 1000);
+    if (error) throw error;
+    return (data ?? []).map((row: { id: number }) => row.id);
+  },
+
   /** id + status of the given applications that belong to the company (others are simply not returned). */
   async findStatusesForCompany(
     applicationIds: number[],

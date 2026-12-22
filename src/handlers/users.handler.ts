@@ -3,7 +3,11 @@ import validate from "@/utils/validate";
 import UserService from "@/services/users.service";
 import { Request, Response } from "express-serve-static-core";
 import { createUserSchema } from "@/dtos/user/CreateUser.dto";
-import { BadRequestError, NotFoundError } from "@/utils/errors";
+import { BadRequestError, ForbiddenError, NotFoundError } from "@/utils/errors";
+import { canViewUser, userUpdateViolation } from "@/utils/access-rules";
+import companyRepository from "@/repositories/company.repository";
+import ApplicationRepository from "@/repositories/application.repository";
+import jobInvitationsRepository from "@/repositories/job_invitations.repository";
 import { updateUserSchema } from "@/dtos/user/UpdateUser.dto";
 import { MessageUtil } from "@/utils/MessageUtil";
 import { getProvinces } from "./address.handler";
@@ -33,7 +37,29 @@ export async function getUserById(req: Request, res: Response) {
     throw new BadRequestError({ message: MessageUtil.get("MISSING_REQUIRED_PARAM_ID")});
   }
 
-  const user = await UserService.findOne({ userId: _.toNumber(id) });
+  const targetId = _.toNumber(id);
+  const requesterRole = req.user?.role;
+  const requesterId = req.user?.userId;
+
+  // Employers may only open students who applied to, or were invited by, their company.
+  let hasCompanyRelation = false;
+  if (requesterRole === "Employer" && requesterId !== targetId && requesterId !== undefined) {
+    const company = await companyRepository.findSummaryByUserId(requesterId);
+    if (company) {
+      const [applied, invited] = await Promise.all([
+        ApplicationRepository.existsForUserAndCompany(targetId, company.id),
+        jobInvitationsRepository.existsForStudentAndCompany(targetId, company.id),
+      ]);
+      hasCompanyRelation = applied || invited;
+    }
+  }
+
+  if (!canViewUser({ requesterRole, requesterId, targetId, hasCompanyRelation })) {
+    // Same answer as a missing user, so ids cannot be probed.
+    throw new NotFoundError({ message: `User with ID ${id} not found` });
+  }
+
+  const user = await UserService.findOne({ userId: targetId });
   if (!user) {
     throw new NotFoundError({ message: `User with ID ${id} not found` });
   }
@@ -64,6 +90,19 @@ export async function updateUser(request: Request, response: Response) {
   }
 
   const userData = validate.schema_validate(updateUserSchema, request.body);
+
+  // Students may only edit themselves, and never their role or active flag.
+  const violation = userUpdateViolation({
+    requesterRole: request.user?.role,
+    requesterId: request.user?.userId,
+    targetId: _.toNumber(id),
+    fields: Object.keys(userData ?? {}),
+  });
+  if (violation) {
+    throw new ForbiddenError({
+      message: MessageUtil.get(violation === "NOT_OWNER" ? "FORBIDDEN_UPDATE_OTHER_USER" : "FORBIDDEN_UPDATE_USER_FIELD"),
+    });
+  }
 
   if (userData?.student_info?.location) {
     const { data: provinces } = await supabase.from("provinces").select("id, name", { count: "exact" });

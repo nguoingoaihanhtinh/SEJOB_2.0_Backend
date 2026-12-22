@@ -5,11 +5,11 @@ import { Router } from "express";
 
 const router = Router();
 
-// GET /api/users - Get all users
-router.get("/", getUsers);
+// GET /api/users - Get all users (admin only: the list exposes every user's email)
+router.get("/", authenticate, authorizeRoles("Admin", "Manager"), getUsers);
 
-// GET /api/users/:id - Get user by ID
-router.get("/:id", getUserById);
+// GET /api/users/:id - Get user by ID (self, staff, or an employer's applicant/invitee; checked in the handler)
+router.get("/:id", authenticate, getUserById);
 
 // POST /api/users - Create new user
 router.post("/", authenticate, authorizeRoles("Admin"), createUser);

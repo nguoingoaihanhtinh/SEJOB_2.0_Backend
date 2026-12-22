@@ -116,5 +116,8 @@
   "INVALID_GOOGLE_CREDENTIAL": "Invalid or expired Google credential",
   "GOOGLE_EMAIL_NOT_VERIFIED": "Your Google account email is not verified",
   "GOOGLE_ACCOUNT_DOMAIN_NOT_ALLOWED": "Only school Google accounts (@gm.uit.edu.vn) can sign in with Google",
-  "DAILY_INVITATION_LIMIT_REACHED": "Your company has reached the limit of {0} invitations in 24 hours. Please try again later"
+  "DAILY_INVITATION_LIMIT_REACHED": "Your company has reached the limit of {0} invitations in 24 hours. Please try again later",
+  "FORBIDDEN_UPDATE_OTHER_USER": "You can only update your own account",
+  "FORBIDDEN_UPDATE_USER_FIELD": "You are not allowed to change role or active status",
+  "APPLICATION_NOTE_NOT_FOUND": "Note not found"
 }
