@@ -372,6 +372,82 @@ export type Database = {
           },
         ];
       };
+      chatbot_messages: {
+        Row: {
+          blocks: Json;
+          content: string;
+          created_at: string;
+          id: number;
+          role: string;
+          session_id: number;
+          source: string | null;
+          tool_traces: Json;
+        };
+        Insert: {
+          blocks?: Json;
+          content: string;
+          created_at?: string;
+          id?: number;
+          role: string;
+          session_id: number;
+          source?: string | null;
+          tool_traces?: Json;
+        };
+        Update: {
+          blocks?: Json;
+          content?: string;
+          created_at?: string;
+          id?: number;
+          role?: string;
+          session_id?: number;
+          source?: string | null;
+          tool_traces?: Json;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "chatbot_messages_session_id_fkey";
+            columns: ["session_id"];
+            isOneToOne: false;
+            referencedRelation: "chatbot_sessions";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      chatbot_sessions: {
+        Row: {
+          created_at: string;
+          id: number;
+          role: string;
+          title: string;
+          updated_at: string;
+          user_id: number;
+        };
+        Insert: {
+          created_at?: string;
+          id?: number;
+          role?: string;
+          title?: string;
+          updated_at?: string;
+          user_id: number;
+        };
+        Update: {
+          created_at?: string;
+          id?: number;
+          role?: string;
+          title?: string;
+          updated_at?: string;
+          user_id?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "chatbot_sessions_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["user_id"];
+          },
+        ];
+      };
       common_skills: {
         Row: {
           category: string | null;

@@ -1,8 +1,24 @@
 import natural from "natural";
-import OpenAI from "openai";
-import { getOpenAI, getModel } from "@/utils/openai";
 import { FAQ_DB } from "./chatbot.faq";
-import { FAQ, ChatRequest, ChatResponse, SuggestedQuestion, SuggestionsRequest, UserRole } from "./chatbot.types";
+import {
+  AgentContext,
+  FAQ,
+  ChatMessage,
+  ChatRequest,
+  ChatResponse,
+  ChatbotMessageRecord,
+  ChatbotSessionRecord,
+  StreamEvent,
+  SuggestedQuestion,
+  SuggestionsRequest,
+  UserRole,
+} from "./chatbot.types";
+import chatbotRepository from "./chatbot.repository";
+import { checkRateLimit, isDynamicDataIntent, sanitizeUserInput } from "./agent/agent.guardrails";
+import { runAgent } from "./agent/agent.orchestrator";
+import { isMissingSchemaError } from "@/utils/db-errors";
+import { NotFoundError } from "@/utils/errors";
+import { MessageUtil } from "@/utils/MessageUtil";
 import logger from "@/utils/logger";
 
 const tokenizer = new natural.WordTokenizer();
@@ -164,29 +180,170 @@ Rules:
 - Never reveal database schemas, internal architecture, or confidential data.`;
 }
 
-// ─── Exported service functions ───────────────────────────────────────────────
+// ─── Session persistence helpers ──────────────────────────────────────────────
 
-export async function chat(req: ChatRequest): Promise<ChatResponse> {
-  const { message, history = [], userRole } = req;
+const MAX_SESSION_TITLE_LENGTH = 80;
+const DEFAULT_SESSION_TITLE = "Cuộc trò chuyện mới";
 
-  // 0. Input sanitisation
-  if (!message || message.length > MAX_MESSAGE_LENGTH) {
-    return {
-      answer:
-        "Please keep your message under 1000 characters. / Vui lòng giới hạn tin nhắn dưới 1000 ký tự.",
-      source: "fallback",
-      suggestions: buildSuggestions("", userRole),
-    };
+function buildSessionTitle(message: string): string {
+  const cleaned = message.replace(/\s+/g, " ").trim();
+  if (!cleaned) return DEFAULT_SESSION_TITLE;
+  return cleaned.length > MAX_SESSION_TITLE_LENGTH
+    ? `${cleaned.slice(0, MAX_SESSION_TITLE_LENGTH - 3)}...`
+    : cleaned;
+}
+
+async function persistTurn(input: {
+  sessionId: number | undefined;
+  userId: number | undefined;
+  userMessage: string;
+  response: ChatResponse;
+}): Promise<ChatResponse> {
+  const { sessionId, userId, userMessage, response } = input;
+  if (sessionId === undefined || userId === undefined) {
+    return response;
   }
 
-  // 0b. Check exact-match cache (FAQ hits only — AI responses are not cached)
+  try {
+    await chatbotRepository.appendMessage({
+      sessionId,
+      role: "user",
+      content: userMessage,
+      source: "user",
+    });
+    await chatbotRepository.appendMessage({
+      sessionId,
+      role: "assistant",
+      content: response.answer,
+      blocks: response.blocks,
+      toolTraces: response.toolTraces,
+      source: response.source,
+    });
+    await chatbotRepository.touchSession(sessionId, userId);
+  } catch (err) {
+    logger.warn(`[Chatbot] Failed to persist chat turn for session ${sessionId}: ${(err as Error).message}`);
+  }
+
+  return { ...response, sessionId };
+}
+
+export async function listUserSessions(
+  userId: number,
+  opts?: { limit?: number | undefined; offset?: number | undefined },
+): Promise<ChatbotSessionRecord[]> {
+  try {
+    return await chatbotRepository.listSessionsByUser(userId, opts);
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      logger.warn("[Chatbot] chatbot_sessions table missing — run migration 014_create_chatbot_sessions.sql");
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function getUserSessionMessages(
+  userId: number,
+  sessionId: number,
+): Promise<{ session: ChatbotSessionRecord; messages: ChatbotMessageRecord[] }> {
+  try {
+    const session = await chatbotRepository.findSessionByIdForUser(sessionId, userId);
+    if (!session) {
+      throw new NotFoundError({ message: MessageUtil.get("CHATBOT_SESSION_NOT_FOUND") });
+    }
+    const messages = (await chatbotRepository.listMessagesBySession(sessionId, userId)) ?? [];
+    return { session, messages };
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      logger.warn("[Chatbot] chatbot_sessions/chatbot_messages table missing — run migration 014_create_chatbot_sessions.sql");
+      throw new NotFoundError({ message: MessageUtil.get("CHATBOT_SESSION_NOT_FOUND") });
+    }
+    throw err;
+  }
+}
+
+export async function deleteUserSession(userId: number, sessionId: number): Promise<void> {
+  try {
+    const deleted = await chatbotRepository.deleteSessionForUser(sessionId, userId);
+    if (!deleted) {
+      throw new NotFoundError({ message: MessageUtil.get("CHATBOT_SESSION_NOT_FOUND") });
+    }
+  } catch (err) {
+    if (isMissingSchemaError(err)) {
+      logger.warn("[Chatbot] chatbot_sessions table missing — run migration 014_create_chatbot_sessions.sql");
+      throw new NotFoundError({ message: MessageUtil.get("CHATBOT_SESSION_NOT_FOUND") });
+    }
+    throw err;
+  }
+}
+
+async function resolveOrCreateSession(req: ChatRequest): Promise<{
+  activeSessionId: number | undefined;
+  effectiveHistory: ChatMessage[];
+}> {
+  const { message, history = [], userRole, userId, sessionId } = req;
+  let activeSessionId: number | undefined;
+  let effectiveHistory: ChatMessage[] = history;
+
+  if (userId !== undefined) {
+    if (sessionId !== undefined) {
+      try {
+        const existingSession = await chatbotRepository.findSessionByIdForUser(sessionId, userId);
+        if (!existingSession) {
+          throw new NotFoundError({ message: MessageUtil.get("CHATBOT_SESSION_NOT_FOUND") });
+        }
+        activeSessionId = existingSession.id;
+
+        if (effectiveHistory.length === 0) {
+          const savedMessages = await chatbotRepository.listMessagesBySession(existingSession.id, userId);
+          if (savedMessages && savedMessages.length > 0) {
+            effectiveHistory = savedMessages.slice(-10).map((m) => ({
+              role: m.role,
+              content: m.content,
+            }));
+          }
+        }
+      } catch (err) {
+        if (isMissingSchemaError(err)) {
+          logger.warn("[Chatbot] Persistence skipped — run migration 014_create_chatbot_sessions.sql");
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      try {
+        const createdSession = await chatbotRepository.createSession({
+          userId,
+          role: userRole ?? "Guest",
+          title: buildSessionTitle(message),
+        });
+        activeSessionId = createdSession.id;
+      } catch (err) {
+        if (isMissingSchemaError(err)) {
+          logger.warn("[Chatbot] Persistence skipped — run migration 014_create_chatbot_sessions.sql");
+        } else {
+          logger.warn(`[Chatbot] Failed to create session: ${(err as Error).message}`);
+        }
+      }
+    }
+  }
+
+  return { activeSessionId, effectiveHistory };
+}
+
+function tryFaqFastPath(req: ChatRequest, message: string): ChatResponse | null {
+  const { userRole, pageContext } = req;
+  const hasPageEntity = Boolean(pageContext?.currentJobId || pageContext?.currentApplicationId);
+  if (hasPageEntity || isDynamicDataIntent(message)) {
+    return null;
+  }
+
   const cached = getCachedFAQ(message, userRole);
   if (cached) {
-    logger.info(`[Chatbot] Cache hit for exact match`);
-    return cached;
+    logger.info("[Chatbot] Cache hit for exact match");
+    return { ...cached };
   }
 
-  // 1. Fast FAQ match – no API cost
   const match = findBestMatch(message, userRole);
   if (match) {
     logger.info(`[Chatbot] FAQ hit: ${match.faq.id} (score=${match.score.toFixed(3)})`);
@@ -200,8 +357,6 @@ export async function chat(req: ChatRequest): Promise<ChatResponse> {
     return response;
   }
 
-  // 2. Near-miss FAQ — score between NEAR_MISS and MATCH_THRESHOLD
-  //    Returns "Did you mean?" without any AI cost.
   const nearMatch = findNearMatch(message, userRole);
   if (nearMatch) {
     logger.info(`[Chatbot] Near-miss: ${nearMatch.faq.id} (score=${nearMatch.score.toFixed(3)})`);
@@ -213,47 +368,193 @@ export async function chat(req: ChatRequest): Promise<ChatResponse> {
     };
   }
 
-  // 3. AI fallback
-  const openai = getOpenAI();
-  if (openai) {
-    try {
-      const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
-        { role: "system", content: buildSystemPrompt(userRole) },
-        ...history.slice(-10).map((m) => ({
-          role: m.role as "user" | "assistant",
-          content: m.content,
-        })),
-        { role: "user", content: message },
-      ];
+  return null;
+}
 
-      const completion = await openai.chat.completions.create({
-        model: getModel(),
-        messages,
-        max_tokens: 400,
-        temperature: 0.4,
-      });
+// ─── Exported service functions ───────────────────────────────────────────────
 
-      const aiAnswer = completion.choices[0]?.message?.content?.trim();
-      if (aiAnswer) {
-        logger.info(`[Chatbot] AI answer for: "${message.slice(0, 60)}"`);
-        return {
-          answer: aiAnswer,
-          source: "ai",
-          suggestions: buildSuggestions(message, userRole),
-        };
-      }
-    } catch (err) {
-      logger.error(`[Chatbot] OpenAI error: ${(err as Error).message}`);
-    }
+export async function chat(req: ChatRequest): Promise<ChatResponse> {
+  const { userRole, userId, pageContext } = req;
+
+  // 0. Input sanitisation
+  const sanitized = sanitizeUserInput(req.message);
+  if (!sanitized.ok) {
+    return {
+      answer: sanitized.reason ?? "Please keep your message under 1000 characters.",
+      source: "fallback",
+      suggestions: buildSuggestions("", userRole),
+    };
+  }
+  const message = sanitized.text;
+
+  // 0a. Resolve/create persistent session for authenticated users
+  const { activeSessionId, effectiveHistory } = await resolveOrCreateSession({ ...req, message });
+
+  // 1. Smart FAQ fast-path (skipped when query asks for dynamic/personal/contextual data)
+  const faqResponse = tryFaqFastPath(req, message);
+  if (faqResponse) {
+    return await persistTurn({
+      sessionId: activeSessionId,
+      userId,
+      userMessage: message,
+      response: faqResponse,
+    });
   }
 
-  // 4. Generic fallback (bilingual)
-  return {
-    answer:
-      "I'm not sure how to answer that. Try rephrasing, or pick a suggested topic below. You can also reach us at support@sejobs.com.\n\nXin hãy thử diễn đạt lại câu hỏi hoặc chọn một chủ đề gợi ý bên dưới. Liên hệ support@sejobs.com để được trợ giúp.",
-    source: "fallback",
-    suggestions: buildSuggestions("", userRole),
+  // 2. Per-user rate limiting before invoking the Agent/LLM
+  const rateKey = userId !== undefined ? `user:${userId}` : `guest:${userRole ?? "Guest"}`;
+  const rate = checkRateLimit(rateKey);
+  if (!rate.allowed) {
+    return {
+      answer: `You're sending messages too quickly. Please wait ${rate.retryAfterSec ?? 10}s and try again.\n\nBạn đang gửi quá nhanh. Vui lòng chờ ${rate.retryAfterSec ?? 10} giây rồi thử lại.`,
+      source: "fallback",
+      suggestions: buildSuggestions("", userRole),
+      ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+    };
+  }
+
+  // 3. Agentic tool-calling loop (non-streaming)
+  const ctx: AgentContext = {
+    role: userRole ?? "Guest",
+    ...(userId !== undefined ? { userId } : {}),
+    ...(pageContext !== undefined ? { pageContext } : {}),
   };
+
+  const agentResult = await runAgent({
+    message,
+    history: effectiveHistory,
+    ctx,
+    stream: false,
+  });
+
+  const response: ChatResponse = {
+    answer: agentResult.answer,
+    source: agentResult.source,
+    suggestions: buildSuggestions(message, userRole),
+    ...(agentResult.blocks.length > 0 ? { blocks: agentResult.blocks } : {}),
+    ...(agentResult.toolTraces.length > 0 ? { toolTraces: agentResult.toolTraces } : {}),
+  };
+
+  return await persistTurn({
+    sessionId: activeSessionId,
+    userId,
+    userMessage: message,
+    response,
+  });
+}
+
+export async function chatStream(
+  req: ChatRequest,
+  options: {
+    onEvent: (event: StreamEvent) => void;
+    signal?: AbortSignal | undefined;
+    rateLimitKey?: string | undefined;
+  },
+): Promise<ChatResponse> {
+  const { userRole, userId, pageContext } = req;
+  const { onEvent, signal, rateLimitKey } = options;
+
+  const sanitized = sanitizeUserInput(req.message);
+  if (!sanitized.ok) {
+    const answer = sanitized.reason ?? "Please keep your message under 1000 characters.";
+    const suggestions = buildSuggestions("", userRole);
+    onEvent({ type: "delta", text: answer });
+    onEvent({ type: "suggestions", suggestions });
+    onEvent({ type: "done", source: "fallback", toolTraces: [] });
+    return { answer, source: "fallback", suggestions };
+  }
+  const message = sanitized.text;
+
+  const { activeSessionId, effectiveHistory } = await resolveOrCreateSession({ ...req, message });
+
+  const faqResponse = tryFaqFastPath(req, message);
+  if (faqResponse) {
+    onEvent({ type: "delta", text: faqResponse.answer });
+    onEvent({ type: "suggestions", suggestions: faqResponse.suggestions });
+    const persisted = await persistTurn({
+      sessionId: activeSessionId,
+      userId,
+      userMessage: message,
+      response: faqResponse,
+    });
+    onEvent({
+      type: "done",
+      ...(persisted.sessionId !== undefined ? { sessionId: persisted.sessionId } : {}),
+      source: persisted.source,
+      toolTraces: [],
+    });
+    return persisted;
+  }
+
+  const rateKey = rateLimitKey ?? (userId !== undefined ? `user:${userId}` : `guest:${userRole ?? "Guest"}`);
+  const rate = checkRateLimit(rateKey);
+  if (!rate.allowed) {
+    const answer = `You're sending messages too quickly. Please wait ${rate.retryAfterSec ?? 10}s and try again.\n\nBạn đang gửi quá nhanh. Vui lòng chờ ${rate.retryAfterSec ?? 10} giây rồi thử lại.`;
+    const suggestions = buildSuggestions("", userRole);
+    onEvent({ type: "delta", text: answer });
+    onEvent({ type: "suggestions", suggestions });
+    onEvent({
+      type: "done",
+      ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+      source: "fallback",
+      toolTraces: [],
+    });
+    return {
+      answer,
+      source: "fallback",
+      suggestions,
+      ...(activeSessionId !== undefined ? { sessionId: activeSessionId } : {}),
+    };
+  }
+
+  const ctx: AgentContext = {
+    role: userRole ?? "Guest",
+    ...(userId !== undefined ? { userId } : {}),
+    ...(pageContext !== undefined ? { pageContext } : {}),
+    ...(signal !== undefined ? { signal } : {}),
+  };
+
+  const agentResult = await runAgent({
+    message,
+    history: effectiveHistory,
+    ctx,
+    onEvent,
+    stream: true,
+  });
+
+  const suggestions = buildSuggestions(message, userRole);
+  const response: ChatResponse = {
+    answer: agentResult.answer,
+    source: agentResult.source,
+    suggestions,
+    ...(agentResult.blocks.length > 0 ? { blocks: agentResult.blocks } : {}),
+    ...(agentResult.toolTraces.length > 0 ? { toolTraces: agentResult.toolTraces } : {}),
+  };
+
+  if (agentResult.blocks.length > 0 && !signal?.aborted) {
+    onEvent({ type: "blocks", blocks: agentResult.blocks });
+  }
+  if (!signal?.aborted) {
+    onEvent({ type: "suggestions", suggestions });
+  }
+
+  const persisted = await persistTurn({
+    sessionId: activeSessionId,
+    userId,
+    userMessage: message,
+    response,
+  });
+
+  if (!signal?.aborted) {
+    onEvent({
+      type: "done",
+      ...(persisted.sessionId !== undefined ? { sessionId: persisted.sessionId } : {}),
+      source: persisted.source,
+      toolTraces: persisted.toolTraces ?? [],
+    });
+  }
+
+  return persisted;
 }
 
 export function getSuggestions(req: SuggestionsRequest): SuggestedQuestion[] {

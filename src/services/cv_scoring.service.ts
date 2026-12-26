@@ -939,6 +939,30 @@ export class CvScoringService {
       throw new Error(`Application missing valid jobId (${jobId}) or userId (${userId})`);
     }
 
+    return this.scoreStudentAndJobCore({
+      userId,
+      jobId,
+      resumeUrl: application.resume_url,
+      applicationId,
+    });
+  }
+
+  /**
+   * Preview CV/profile match score for a student against a job BEFORE applying.
+   * Reuses the full scoring pipeline without persisting to the applications table.
+   */
+  async scoreStudentAgainstJob(userId: number, jobId: number) {
+    return this.scoreStudentAndJobCore({ userId, jobId });
+  }
+
+  private async scoreStudentAndJobCore(params: {
+    userId: number;
+    jobId: number;
+    resumeUrl?: string | null | undefined;
+    applicationId?: number | undefined;
+  }) {
+    const { userId, jobId, resumeUrl, applicationId } = params;
+
     // 2. PARALLEL FETCH: Job, Student, and Common Skills
     const [jobResult, studentResult, commonSkillsResult] = await Promise.all([
       jobRepository.findOne(jobId),
@@ -983,7 +1007,7 @@ export class CvScoringService {
 
     // --- 4. Load CV Text ---
     let pdfText = "";
-    let cvUrl = application.resume_url;
+    let cvUrl = resumeUrl ?? undefined;
 
     if (!cvUrl && student?.id) {
       const { data: cvData } = await supabase
@@ -1000,7 +1024,7 @@ export class CvScoringService {
       pdfText = await downloadAndParseCv(cvUrl);
 
       // Fallback: If primary URL failed, try looking up in student CV table one last time
-      if (!pdfText && application.resume_url && student?.id) {
+      if (!pdfText && resumeUrl && student?.id) {
         const { data: cvData } = await supabase
           .from("cv")
           .select("filepath")
@@ -1343,19 +1367,21 @@ export class CvScoringService {
               ? aiMissingNice
               : this.matchSkills(candidateSkillNames, job.nice_to_haves || [], 100).missing;
 
-          try {
-            await supabase
-              .from("applications")
-              .update({
-                cv_score: finalScore,
-                cv_analysis: aiResult.analysis,
-                cv_matched_skills: finalMatched,
-                cv_score_breakdown: breakdown,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", applicationId);
-          } catch (dbError) {
-            logger.error("Failed to persist AI score", dbError);
+          if (applicationId !== undefined) {
+            try {
+              await supabase
+                .from("applications")
+                .update({
+                  cv_score: finalScore,
+                  cv_analysis: aiResult.analysis,
+                  cv_matched_skills: finalMatched,
+                  cv_score_breakdown: breakdown,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("id", applicationId);
+            } catch (dbError) {
+              logger.error("Failed to persist AI score", dbError);
+            }
           }
           return {
             score: finalScore,
@@ -1504,20 +1530,22 @@ export class CvScoringService {
     });
 
     // --- 12. Persist to DB ---
-    try {
-      await supabase
-        .from("applications")
-        .update({
-          cv_score: finalScore,
-          cv_analysis: analysis,
-          cv_matched_skills: matchedSkills,
-          cv_missing_requirements: a1Result.missing,
-          cv_score_breakdown: breakdown,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", applicationId);
-    } catch (dbError) {
-      logger.error("Failed to persist score to db", dbError);
+    if (applicationId !== undefined) {
+      try {
+        await supabase
+          .from("applications")
+          .update({
+            cv_score: finalScore,
+            cv_analysis: analysis,
+            cv_matched_skills: matchedSkills,
+            cv_missing_requirements: a1Result.missing,
+            cv_score_breakdown: breakdown,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", applicationId);
+      } catch (dbError) {
+        logger.error("Failed to persist score to db", dbError);
+      }
     }
 
     return {

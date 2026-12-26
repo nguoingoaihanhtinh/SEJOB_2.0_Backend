@@ -119,5 +119,7 @@
   "DAILY_INVITATION_LIMIT_REACHED": "Your company has reached the limit of {0} invitations in 24 hours. Please try again later",
   "FORBIDDEN_UPDATE_OTHER_USER": "You can only update your own account",
   "FORBIDDEN_UPDATE_USER_FIELD": "You are not allowed to change role or active status",
-  "APPLICATION_NOTE_NOT_FOUND": "Note not found"
+  "APPLICATION_NOTE_NOT_FOUND": "Note not found",
+  "CHATBOT_SESSION_NOT_FOUND": "Chat session not found",
+  "INVALID_CHATBOT_SESSION_ID": "Invalid chat session ID"
 }
